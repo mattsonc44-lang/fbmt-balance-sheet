@@ -1518,6 +1518,102 @@ function LinkedBusinessStep({ data, setData }) {
     setData({ ...data, pfsLinkedBusinesses: businesses.filter(b => b.id !== id) });
   };
 
+  // Manual row helpers — adds/updates/removes entries on each business's
+  // manualAssets / manualLiabilities arrays. The summary at a glance and
+  // the headline grid pull from these in addition to the AI extract.
+  const updateBiz = (id, patch) => {
+    setData({ ...data, pfsLinkedBusinesses: businesses.map(b => b.id === id ? { ...b, ...patch } : b) });
+  };
+  const addManual = (id, kind) => {
+    const b = businesses.find(x => x.id === id); if (!b) return;
+    const key = kind === 'asset' ? 'manualAssets' : 'manualLiabilities';
+    const arr = [...(b[key] || []), { description:'', amount:'' }];
+    updateBiz(id, { [key]: arr });
+  };
+  const updManual = (id, kind, i, field, val) => {
+    const b = businesses.find(x => x.id === id); if (!b) return;
+    const key = kind === 'asset' ? 'manualAssets' : 'manualLiabilities';
+    const arr = (b[key] || []).map((r,j) => j===i ? {...r, [field]: val} : r);
+    updateBiz(id, { [key]: arr });
+  };
+  const rmManual = (id, kind, i) => {
+    const b = businesses.find(x => x.id === id); if (!b) return;
+    const key = kind === 'asset' ? 'manualAssets' : 'manualLiabilities';
+    updateBiz(id, { [key]: (b[key] || []).filter((_,j) => j!==i) });
+  };
+
+  // P&L attachment — same two-pass pattern as the BS upload. Stores on
+  // the business entry as `profitLoss: { pdfBase64, fileName, extract, summary, uploadedAt }`.
+  const [pnlUploadingFor, setPnlUploadingFor] = React.useState(null);
+  const uploadPnl = async (entryId, file) => {
+    if (!file) return;
+    setPnlUploadingFor(entryId); setUploadErr('');
+    try {
+      if (file.size > 10 * 1024 * 1024) throw new Error('P&L PDF larger than 10MB — split it first.');
+      const reader = new FileReader();
+      const dataUrl = await new Promise((resolve, reject) => {
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = reject;
+        reader.readAsDataURL(file);
+      });
+      const b64 = String(dataUrl).split(',')[1] || '';
+      // Extract structured P&L figures
+      const extractResp = await fetch('/.netlify/functions/analyze', {
+        method: 'POST',
+        headers: { 'Content-Type':'application/json', 'x-fbmt-secret': window.FBMT_FUNCTION_SECRET||'' },
+        body: JSON.stringify({
+          model: 'claude-sonnet-4-5',
+          max_tokens: 2000,
+          system: 'You extract profit-and-loss data from PDFs. Return ONLY valid JSON with these keys: businessName (string), periodLabel (e.g. "Jan-Dec 2025"), totalRevenue, totalCOGS, grossProfit, totalOpEx, operatingIncome, interestExpense, depreciation, otherIncome, otherExpense, netIncome, ebitda, notes (array of {account, amount, note} for unusual or oversized lines). Use positive numbers for revenue/income, positive for expenses (expense totals are subtracted downstream). Omit fields you cannot determine.',
+          messages: [{ role:'user', content: [
+            { type:'document', source:{ type:'base64', media_type:'application/pdf', data: b64 } },
+            { type:'text', text:'Extract the P&L data as JSON.' },
+          ]}],
+        }),
+      });
+      if (!extractResp.ok) throw new Error('P&L extraction returned ' + extractResp.status);
+      const extractJson = await extractResp.json();
+      const rawText = (extractJson.content||[]).filter(bb=>bb.type==='text').map(bb=>bb.text).join('').replace(/```json|```/g,'').trim();
+      let parsed = {};
+      try { parsed = JSON.parse(rawText); } catch { throw new Error('P&L extraction returned non-JSON.'); }
+
+      // Narrative summary
+      const sumResp = await fetch('/.netlify/functions/analyze', {
+        method: 'POST',
+        headers: { 'Content-Type':'application/json', 'x-fbmt-secret': window.FBMT_FUNCTION_SECRET||'' },
+        body: JSON.stringify({
+          model: 'claude-sonnet-4-5',
+          max_tokens: 1200,
+          system: 'You are a senior commercial credit officer. Given a profit & loss statement, produce a concise lender summary with these sections (markdown headers, no preamble): ### Revenue, ### Margins, ### Expense mix, ### Bottom line, ### Points to walk through. Cite specific numbers. Keep under 350 words.',
+          messages: [{ role:'user', content: [
+            { type:'document', source:{ type:'base64', media_type:'application/pdf', data: b64 } },
+            { type:'text', text:'Write the P&L summary for the attached statement.' },
+          ]}],
+        }),
+      });
+      if (!sumResp.ok) throw new Error('P&L summary returned ' + sumResp.status);
+      const sumJson = await sumResp.json();
+      const summary = (sumJson.content||[]).filter(bb=>bb.type==='text').map(bb=>bb.text).join('') || 'Summary unavailable.';
+
+      updateBiz(entryId, { profitLoss: {
+        pdfBase64: b64,
+        fileName: file.name,
+        uploadedAt: new Date().toISOString(),
+        periodLabel: parsed.periodLabel || '',
+        extract: parsed,
+        summary,
+      }});
+    } catch (e) {
+      setUploadErr(String(e.message || e));
+    } finally {
+      setPnlUploadingFor(null);
+    }
+  };
+  const removePnl = (id) => {
+    if (!window.confirm('Remove the attached P&L from this business?')) return;
+    updateBiz(id, { profitLoss: null });
+  };
+
   const regenerateSummary = async (entry) => {
     // Quick re-run if the first summary wasn't ideal. Keeps the extract,
     // just asks Claude to redo the narrative.
@@ -1614,24 +1710,86 @@ function LinkedBusinessStep({ data, setData }) {
               </div>
             </div>
             <div style={{padding:'12px 14px'}}>
-              <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit, minmax(140px, 1fr))',gap:8,marginBottom:12}}>
-                {[
-                  ['Total Assets', e.totalAssets],
-                  ['Total Liabilities', e.totalLiabilities],
-                  ['Total Equity', e.totalEquity],
-                  ['Cash', e.cash],
-                  ['A/R', e.receivables],
-                  ['Inventory', e.inventory],
-                  ['A/P', e.accountsPayable],
-                  ['Term Debt', e.termDebt],
-                  ['YTD Net Income', e.ytdNetIncome],
-                ].filter(([_,v]) => v != null && v !== '').map(([label,v], i) => (
-                  <div key={i} style={{background:'#fafafa',padding:'6px 10px',borderRadius:6,border:'1px solid #eee'}}>
-                    <div style={{fontSize:'.65rem',color:'#555',textTransform:'uppercase',letterSpacing:'.03em'}}>{label}</div>
-                    <div style={{fontSize:'.9rem',fontWeight:700,color: Number(v)<0?'#991b1b':'#111'}}>{fmtMoney(v)}</div>
+              {(() => {
+                // Fold manual adjustments into the headline grid so the
+                // lender sees the adjusted total, not the stale extract.
+                const nn = v => Number(String(v||'').replace(/[^0-9.-]/g,''))||0;
+                const manA = (b.manualAssets||[]).reduce((s,r)=>s+nn(r.amount),0);
+                const manL = (b.manualLiabilities||[]).reduce((s,r)=>s+nn(r.amount),0);
+                const adjAssets = nn(e.totalAssets) + manA;
+                const adjLiab   = nn(e.totalLiabilities) + manL;
+                const adjEquity = adjAssets - adjLiab;
+                return (
+                  <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit, minmax(140px, 1fr))',gap:8,marginBottom:12}}>
+                    {[
+                      ['Total Assets' + (manA ? ' (adj.)' : ''), adjAssets],
+                      ['Total Liabilities' + (manL ? ' (adj.)' : ''), adjLiab],
+                      ['Total Equity' + ((manA||manL) ? ' (adj.)' : ''), adjEquity],
+                      ['Cash', e.cash], ['A/R', e.receivables], ['Inventory', e.inventory],
+                      ['A/P', e.accountsPayable], ['Term Debt', e.termDebt], ['YTD Net Income', e.ytdNetIncome],
+                    ].filter(([_,v]) => v != null && v !== '' && v !== 0).map(([label,v], i) => (
+                      <div key={i} style={{background:'#fafafa',padding:'6px 10px',borderRadius:6,border:'1px solid #eee'}}>
+                        <div style={{fontSize:'.65rem',color:'#555',textTransform:'uppercase',letterSpacing:'.03em'}}>{label}</div>
+                        <div style={{fontSize:'.9rem',fontWeight:700,color: Number(v)<0?'#991b1b':'#111'}}>{fmtMoney(v)}</div>
+                      </div>
+                    ))}
                   </div>
-                ))}
+                );
+              })()}
+
+              {/* Manual adjustments — assets / liabilities that weren't on
+                  the uploaded BS (an asset the client forgot, or a loan
+                  that posted after the as-of date). */}
+              <div style={{background:'#fff8ea',border:'1px solid #f0d9b8',borderRadius:8,padding:'10px 12px',marginBottom:12}}>
+                <div style={{fontSize:'.75rem',fontWeight:700,color:'#92400e',marginBottom:6}}>
+                  Manual adjustments <span style={{fontWeight:400,fontSize:'.68rem',color:'#666'}}>(items missing from the uploaded BS)</span>
+                </div>
+                <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:10}}>
+                  <div>
+                    <div style={{fontSize:'.68rem',color:'#15803d',fontWeight:700,marginBottom:4}}>+ Additional assets</div>
+                    {(b.manualAssets||[]).map((row, i) => (
+                      <div key={i} style={{display:'flex',gap:4,marginBottom:4}}>
+                        <input type="text" value={row.description||''}
+                          onChange={ev=>updManual(b.id,'asset',i,'description',ev.target.value)}
+                          placeholder="Description"
+                          style={{flex:1,minWidth:0,border:'1px solid #e5e7eb',borderRadius:5,padding:'3px 6px',fontSize:'.78rem',fontFamily:'inherit'}} />
+                        <input type="text" value={row.amount||''}
+                          onChange={ev=>updManual(b.id,'asset',i,'amount',ev.target.value.replace(/[^0-9.-]/g,''))}
+                          placeholder="$"
+                          style={{width:80,textAlign:'right',border:'1px solid #e5e7eb',borderRadius:5,padding:'3px 6px',fontSize:'.78rem',fontFamily:'inherit'}} />
+                        <button onClick={()=>rmManual(b.id,'asset',i)}
+                          style={{background:'transparent',border:'none',color:'#991b1b',cursor:'pointer',padding:'0 4px'}}>×</button>
+                      </div>
+                    ))}
+                    <button onClick={()=>addManual(b.id,'asset')}
+                      style={{background:'transparent',color:'#15803d',border:'1px dashed #15803d',borderRadius:5,padding:'2px 10px',fontSize:'.68rem',fontWeight:600,cursor:'pointer',fontFamily:'inherit'}}>
+                      + Add asset
+                    </button>
+                  </div>
+                  <div>
+                    <div style={{fontSize:'.68rem',color:'#991b1b',fontWeight:700,marginBottom:4}}>− Additional liabilities</div>
+                    {(b.manualLiabilities||[]).map((row, i) => (
+                      <div key={i} style={{display:'flex',gap:4,marginBottom:4}}>
+                        <input type="text" value={row.description||''}
+                          onChange={ev=>updManual(b.id,'liability',i,'description',ev.target.value)}
+                          placeholder="Description"
+                          style={{flex:1,minWidth:0,border:'1px solid #e5e7eb',borderRadius:5,padding:'3px 6px',fontSize:'.78rem',fontFamily:'inherit'}} />
+                        <input type="text" value={row.amount||''}
+                          onChange={ev=>updManual(b.id,'liability',i,'amount',ev.target.value.replace(/[^0-9.-]/g,''))}
+                          placeholder="$"
+                          style={{width:80,textAlign:'right',border:'1px solid #e5e7eb',borderRadius:5,padding:'3px 6px',fontSize:'.78rem',fontFamily:'inherit'}} />
+                        <button onClick={()=>rmManual(b.id,'liability',i)}
+                          style={{background:'transparent',border:'none',color:'#991b1b',cursor:'pointer',padding:'0 4px'}}>×</button>
+                      </div>
+                    ))}
+                    <button onClick={()=>addManual(b.id,'liability')}
+                      style={{background:'transparent',color:'#991b1b',border:'1px dashed #991b1b',borderRadius:5,padding:'2px 10px',fontSize:'.68rem',fontWeight:600,cursor:'pointer',fontFamily:'inherit'}}>
+                      + Add liability
+                    </button>
+                  </div>
+                </div>
               </div>
+
               <div style={{borderTop:'1px solid #e5e7eb',paddingTop:10}}>
                 {renderSummary(b.summary)}
               </div>
@@ -1647,6 +1805,60 @@ function LinkedBusinessStep({ data, setData }) {
                   </div>
                 </details>
               )}
+
+              {/* P&L attachment — lets the lender add the current-period
+                  profit & loss for context. Stored as PDF + extract + AI
+                  summary just like the BS upload. */}
+              <div style={{marginTop:14,padding:'10px 12px',background:'#f0fdf4',border:'1px solid #bbf7d0',borderRadius:8}}>
+                <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',flexWrap:'wrap',gap:8,marginBottom:8}}>
+                  <div style={{fontSize:'.78rem',fontWeight:700,color:'#15803d'}}>
+                    📈 Profit &amp; Loss attachment
+                    {b.profitLoss && <span style={{fontWeight:400,fontSize:'.68rem',color:'#666',marginLeft:6}}>{b.profitLoss.periodLabel || ''} · {b.profitLoss.fileName}</span>}
+                  </div>
+                  <div style={{display:'flex',gap:6}}>
+                    <label style={{background:'#15803d',color:'white',border:'none',borderRadius:5,padding:'3px 10px',fontSize:'.68rem',fontWeight:600,cursor:'pointer',fontFamily:'inherit'}}>
+                      <input type="file" accept="application/pdf,.pdf"
+                        disabled={pnlUploadingFor===b.id}
+                        onChange={ev=>{ const f = ev.target.files?.[0]; ev.target.value=''; if (f) uploadPnl(b.id, f); }}
+                        style={{display:'none'}} />
+                      {pnlUploadingFor===b.id ? 'Analyzing…' : (b.profitLoss ? '🔄 Replace P&L' : '📎 Attach P&L')}
+                    </label>
+                    {b.profitLoss && (
+                      <button onClick={()=>removePnl(b.id)}
+                        style={{background:'transparent',color:'#991b1b',border:'1px solid #991b1b',borderRadius:5,padding:'3px 10px',fontSize:'.68rem',fontWeight:600,cursor:'pointer',fontFamily:'inherit'}}>
+                        Remove
+                      </button>
+                    )}
+                  </div>
+                </div>
+                {b.profitLoss ? (
+                  <>
+                    <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit, minmax(130px, 1fr))',gap:6,marginBottom:10}}>
+                      {[
+                        ['Revenue', b.profitLoss.extract?.totalRevenue],
+                        ['COGS', b.profitLoss.extract?.totalCOGS],
+                        ['Gross Profit', b.profitLoss.extract?.grossProfit],
+                        ['OpEx', b.profitLoss.extract?.totalOpEx],
+                        ['Operating Inc.', b.profitLoss.extract?.operatingIncome],
+                        ['Net Income', b.profitLoss.extract?.netIncome],
+                        ['EBITDA', b.profitLoss.extract?.ebitda],
+                      ].filter(([_,v]) => v != null && v !== '' && v !== 0).map(([label,v], i) => (
+                        <div key={i} style={{background:'white',padding:'5px 8px',borderRadius:5,border:'1px solid #d4e9d4'}}>
+                          <div style={{fontSize:'.62rem',color:'#555',textTransform:'uppercase',letterSpacing:'.03em'}}>{label}</div>
+                          <div style={{fontSize:'.82rem',fontWeight:700,color: Number(v)<0?'#991b1b':'#15803d'}}>{fmtMoney(v)}</div>
+                        </div>
+                      ))}
+                    </div>
+                    <div style={{background:'white',padding:'8px 12px',borderRadius:5,border:'1px solid #d4e9d4'}}>
+                      {renderSummary(b.profitLoss.summary)}
+                    </div>
+                  </>
+                ) : (
+                  <div style={{fontSize:'.72rem',color:'#555',fontStyle:'italic'}}>
+                    Attach the P&amp;L for this period to give the credit committee the full operating picture alongside the balance sheet.
+                  </div>
+                )}
+              </div>
             </div>
           </div>
         );
@@ -14509,11 +14721,34 @@ ${extraPages}
         <h2>LINKED BUSINESS BALANCE SHEETS</h2>
         ${(d.pfsLinkedBusinesses||[]).map(b => {
           const e = b.extract || {};
+          const manA = (b.manualAssets||[]).reduce((s,r)=>s+n(r.amount),0);
+          const manL = (b.manualLiabilities||[]).reduce((s,r)=>s+n(r.amount),0);
+          const adjA = n(e.totalAssets) + manA;
+          const adjL = n(e.totalLiabilities) + manL;
           const keyRows = [
-            ['Total Assets', e.totalAssets],['Total Liabilities', e.totalLiabilities],['Total Equity', e.totalEquity],
+            ['Total Assets' + (manA?' (adj.)':''), adjA],
+            ['Total Liabilities' + (manL?' (adj.)':''), adjL],
+            ['Total Equity' + ((manA||manL)?' (adj.)':''), adjA - adjL],
             ['Cash', e.cash],['A/R', e.receivables],['Inventory', e.inventory],
             ['A/P', e.accountsPayable],['Term Debt', e.termDebt],['YTD Net Income', e.ytdNetIncome],
           ].filter(([_,v])=>v!=null && v!=='');
+          const manualRows = [
+            ...((b.manualAssets||[]).filter(r=>r.description||r.amount).map(r=>['+ '+(r.description||'Asset'), r.amount])),
+            ...((b.manualLiabilities||[]).filter(r=>r.description||r.amount).map(r=>['− '+(r.description||'Liability'), r.amount])),
+          ];
+          const pl = b.profitLoss;
+          const plExt = pl?.extract || {};
+          const plRows = pl ? [
+            ['Revenue', plExt.totalRevenue],['COGS', plExt.totalCOGS],['Gross Profit', plExt.grossProfit],
+            ['OpEx', plExt.totalOpEx],['Operating Income', plExt.operatingIncome],
+            ['Net Income', plExt.netIncome],['EBITDA', plExt.ebitda],
+          ].filter(([_,v])=>v!=null && v!=='') : [];
+          const plSummaryHtml = pl ? String(pl.summary||'').split(/\r?\n/).map(l => {
+            if (/^###\s+/.test(l)) return `<div style="font-weight:700;margin-top:4px;">${l.replace(/^###\s+/, '')}</div>`;
+            if (/^[-*]\s+/.test(l)) return `<div style="padding-left:12px;">• ${l.replace(/^[-*]\s+/, '')}</div>`;
+            if (!l.trim()) return '<div style="height:3px"></div>';
+            return `<div>${l}</div>`;
+          }).join('') : '';
           // Strip markdown ### headers for print; preserve line breaks.
           const summaryHtml = String(b.summary||'').split(/\r?\n/).map(l => {
             if (/^###\s+/.test(l)) return `<div style="font-weight:700;margin-top:6px;">${l.replace(/^###\s+/, '')}</div>`;
@@ -14526,7 +14761,20 @@ ${extraPages}
             <table class="sch" style="margin-bottom:6px;"><tbody>
               ${keyRows.map(([lbl,v]) => `<tr><td style="width:40%;">${lbl}</td><td class="num">${money(v)}</td></tr>`).join('')}
             </tbody></table>
+            ${manualRows.length ? `
+              <div style="font-size:9.5px;color:#92400e;margin:4px 0 2px;font-weight:700;">Manual adjustments</div>
+              <table class="sch" style="margin-bottom:6px;"><tbody>
+                ${manualRows.map(([lbl,v]) => `<tr><td style="width:60%;">${lbl}</td><td class="num">${money(v)}</td></tr>`).join('')}
+              </tbody></table>` : ''}
             <div style="font-size:10px;line-height:1.5;padding:6px 10px;border:0.5px solid #c8dcef;background:#f7fbfe;border-radius:4px;">${summaryHtml}</div>
+            ${pl ? `
+              <div style="margin-top:6px;font-size:10px;font-weight:700;color:#15803d;">📈 Profit &amp; Loss${pl.periodLabel?` — ${pl.periodLabel}`:''}</div>
+              ${plRows.length ? `
+                <table class="sch" style="margin-bottom:4px;"><tbody>
+                  ${plRows.map(([lbl,v]) => `<tr><td style="width:40%;">${lbl}</td><td class="num">${money(v)}</td></tr>`).join('')}
+                </tbody></table>` : ''}
+              <div style="font-size:10px;line-height:1.5;padding:6px 10px;border:0.5px solid #d4e9d4;background:#f0fdf4;border-radius:4px;">${plSummaryHtml}</div>
+            ` : ''}
           `;
         }).join('')}
       ` : ''}
@@ -16059,9 +16307,12 @@ ${anyDepr ? '<div class="foot">Net = stated Value × (1 − lender Depreciation 
         const nw = assetSum - liabSum;
         // Linked business roll-up
         const biz = data.pfsLinkedBusinesses || [];
-        const bizAssets = biz.reduce((s,b)=>s+nn(b.extract?.totalAssets),0);
-        const bizLiabs  = biz.reduce((s,b)=>s+nn(b.extract?.totalLiabilities),0);
-        const bizEquity = biz.reduce((s,b)=>s+nn(b.extract?.totalEquity),0);
+        // Business roll-up uses adjusted figures when manual adjustments
+        // were entered (asset the client forgot, a new loan that posted
+        // after the as-of date, etc.).
+        const bizAssets = biz.reduce((s,b)=>s+nn(b.extract?.totalAssets)+(b.manualAssets||[]).reduce((ss,r)=>ss+nn(r.amount),0),0);
+        const bizLiabs  = biz.reduce((s,b)=>s+nn(b.extract?.totalLiabilities)+(b.manualLiabilities||[]).reduce((ss,r)=>ss+nn(r.amount),0),0);
+        const bizEquity = bizAssets - bizLiabs;
         const aA = data.applicantA || {};
         const aB = data.applicantB || {};
         const annualIncA = numVal(aA.incSalary)+numVal(aA.incBonus)+numVal(aA.incDividendsInt)+numVal(aA.incRentalNet)+numVal(aA.incAlimony)+numVal(aA.incOther);
@@ -16140,20 +16391,27 @@ ${anyDepr ? '<div class="foot">Net = stated Value × (1 − lender Depreciation 
                 <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit, minmax(180px, 1fr))',gap:10}}>
                   {biz.map(b => {
                     const e = b.extract || {};
-                    const bNw = nn(e.totalEquity);
+                    const manA = (b.manualAssets||[]).reduce((s,r)=>s+nn(r.amount),0);
+                    const manL = (b.manualLiabilities||[]).reduce((s,r)=>s+nn(r.amount),0);
+                    const adjA = nn(e.totalAssets) + manA;
+                    const adjL = nn(e.totalLiabilities) + manL;
+                    const bNw  = adjA - adjL;
                     return (
                       <div key={b.id} style={{background:'white',border:'1px solid #c0d8f0',borderRadius:8,padding:'10px 12px'}}>
-                        <div style={{fontWeight:700,color:'#2d5a8e',fontSize:'.82rem',marginBottom:4}}>🏢 {b.businessName}</div>
+                        <div style={{fontWeight:700,color:'#2d5a8e',fontSize:'.82rem',marginBottom:4}}>🏢 {b.businessName}{(manA||manL) && <span style={{fontWeight:400,fontSize:'.62rem',color:'#92400e',marginLeft:4}}>(adj.)</span>}</div>
                         <div style={{fontSize:'.68rem',color:'#666',marginBottom:6}}>as of {b.asOfDate || '—'}</div>
-                        <div style={{display:'flex',justifyContent:'space-between',fontSize:'.76rem'}}><span>Assets</span><strong>{fmt(e.totalAssets)}</strong></div>
-                        <div style={{display:'flex',justifyContent:'space-between',fontSize:'.76rem'}}><span>Liabilities</span><strong style={{color:'#991b1b'}}>{fmt(e.totalLiabilities)}</strong></div>
+                        <div style={{display:'flex',justifyContent:'space-between',fontSize:'.76rem'}}><span>Assets</span><strong>{fmt(adjA)}</strong></div>
+                        <div style={{display:'flex',justifyContent:'space-between',fontSize:'.76rem'}}><span>Liabilities</span><strong style={{color:'#991b1b'}}>{fmt(adjL)}</strong></div>
                         <div style={{display:'flex',justifyContent:'space-between',fontSize:'.78rem',paddingTop:3,borderTop:'0.5px solid #c0d8f0',marginTop:3,fontWeight:700}}>
-                          <span>Equity</span><span style={{color: bNw>=0?'#15803d':'#991b1b'}}>{fmt(e.totalEquity)}</span>
+                          <span>Equity</span><span style={{color: bNw>=0?'#15803d':'#991b1b'}}>{fmt(bNw)}</span>
                         </div>
                         {nn(e.ytdNetIncome) !== 0 && (
                           <div style={{display:'flex',justifyContent:'space-between',fontSize:'.7rem',color:'#555',marginTop:3}}>
                             <span>YTD NI</span><span>{fmt(e.ytdNetIncome)}</span>
                           </div>
+                        )}
+                        {b.profitLoss && (
+                          <div style={{marginTop:4,fontSize:'.65rem',color:'#15803d',fontStyle:'italic'}}>📈 P&amp;L attached</div>
                         )}
                       </div>
                     );
