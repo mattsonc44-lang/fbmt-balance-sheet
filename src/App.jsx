@@ -1698,7 +1698,16 @@ function LinkedBusinessStep({ data, setData }) {
                   {b.asOfDate ? `As of ${b.asOfDate} · ` : ''}uploaded {new Date(b.uploadedAt).toLocaleDateString()}
                 </div>
               </div>
-              <div style={{display:'flex',gap:6}}>
+              <div style={{display:'flex',alignItems:'center',gap:10,flexWrap:'wrap'}}>
+                <label style={{display:'inline-flex',alignItems:'center',gap:4,fontSize:'.72rem',color:'#2d5a8e',fontWeight:600}}>
+                  Owner's % stake
+                  <input type="text" value={b.ownershipPct ?? ''}
+                    onChange={ev=>updateBiz(b.id, { ownershipPct: ev.target.value.replace(/[^0-9.]/g,'') })}
+                    placeholder="100"
+                    style={{width:52,textAlign:'right',border:'1px solid #c8dcef',borderRadius:5,padding:'3px 6px',fontSize:'.76rem',fontFamily:'inherit'}} />
+                  <span>%</span>
+                </label>
+                <div style={{display:'flex',gap:6}}>
                 <button onClick={()=>regenerateSummary(b)} disabled={uploading}
                   style={{background:'transparent',color:'#2d5a8e',border:'1px solid #2d5a8e',borderRadius:5,padding:'3px 10px',fontSize:'.7rem',fontWeight:600,cursor:'pointer',fontFamily:'inherit'}}>
                   🔄 Regenerate summary
@@ -1707,6 +1716,7 @@ function LinkedBusinessStep({ data, setData }) {
                   style={{background:'transparent',color:'#991b1b',border:'1px solid #991b1b',borderRadius:5,padding:'3px 10px',fontSize:'.7rem',fontWeight:600,cursor:'pointer',fontFamily:'inherit'}}>
                   Remove
                 </button>
+                </div>
               </div>
             </div>
             <div style={{padding:'12px 14px'}}>
@@ -12280,7 +12290,22 @@ Question: ${q}`,
   // For commercial sheets, override totals with the commercial-field
   // sums so the sidebar RunningTotal (Assets / Liabilities / Net Worth)
   // reflects the commercial data entry, not ag arrays that are empty.
-  // PFS asset total — rolls up schedule totals + the summary lines.
+  // Linked-business equity contribution — each attached business's
+  // adjusted equity × ownership % flows into the applicant's net worth
+  // as an "Investment in business" asset. Default ownership 100% if the
+  // lender hasn't set one yet.
+  const _pfsBizEquityShare = (data.sheetType === 'pfs')
+    ? (data.pfsLinkedBusinesses||[]).reduce((s, b) => {
+        const e = b.extract || {};
+        const adjA = n(e.totalAssets) + (b.manualAssets||[]).reduce((ss,r)=>ss+n(r.amount),0);
+        const adjL = n(e.totalLiabilities) + (b.manualLiabilities||[]).reduce((ss,r)=>ss+n(r.amount),0);
+        const equity = adjA - adjL;
+        const pct = Math.max(0, Math.min(100, Number(b.ownershipPct || 100)));
+        return s + equity * (pct / 100);
+      }, 0)
+    : 0;
+  // PFS asset total — rolls up schedule totals + summary lines + the
+  // business-equity share.
   const _pfsAssets = (data.sheetType === 'pfs') ? (
       (data.pfsCash||[]).reduce((s,r)=>s+n(r.balance),0)
     + (data.pfsSecurities||[]).reduce((s,r)=>s+n(r.marketValue),0)
@@ -12290,6 +12315,7 @@ Question: ${q}`,
     + n(data.assetProfitSharing) + n(data.assetPensionIRA)
     + n(data.assetAutos) + n(data.assetPersonalProperty)
     + n(data.assetOther1Amt) + n(data.assetOther2Amt)
+    + _pfsBizEquityShare
     + linkedEntityVal
   ) : null;
   const totalAssets = _pfsAssets !== null ? _pfsAssets : (totalCurrentAssets + totalLTAssets + linkedEntityVal);
@@ -14658,6 +14684,15 @@ ${extraPages}
         <tr><td class="lbl">Personal Property</td><td class="num">${money(d.assetPersonalProperty)}</td><td></td><td></td></tr>
         <tr><td class="lbl">${d.assetOther1Desc||'Other Assets'}</td><td class="num">${money(d.assetOther1Amt)}</td>
             <td class="lbl"><strong>Total Liabilities</strong></td><td class="num"><strong>${money(tLiab)}</strong></td></tr>
+        ${(d.pfsLinkedBusinesses||[]).map(bb => {
+          const ee = bb.extract || {};
+          const adjA = n(ee.totalAssets) + (bb.manualAssets||[]).reduce((ss,r)=>ss+n(r.amount),0);
+          const adjL = n(ee.totalLiabilities) + (bb.manualLiabilities||[]).reduce((ss,r)=>ss+n(r.amount),0);
+          const pct = Math.max(0, Math.min(100, Number(bb.ownershipPct ?? 100)));
+          const share = (adjA - adjL) * (pct/100);
+          if (!share) return '';
+          return `<tr><td class="lbl">Investment in ${bb.businessName}${pct !== 100 ? ' (' + pct + '%)' : ''}</td><td class="num">${money(share)}</td><td></td><td></td></tr>`;
+        }).join('')}
         <tr><td class="lbl"><strong>Total Assets</strong></td><td class="num"><strong>${money(tAssets)}</strong></td>
             <td class="lbl"><strong>Net Worth</strong></td><td class="num"><strong>${money(tAssets - tLiab)}</strong></td></tr>
       </tbody></table>
@@ -14756,6 +14791,9 @@ ${extraPages}
             if (!l.trim()) return '<div style="height:3px"></div>';
             return `<div>${l}</div>`;
           }).join('');
+          // Print the extracted figures and manual adjustments only — the
+          // AI-generated lender commentary is for on-screen review, not for
+          // the signed packet.
           return `
             <h3>${b.businessName}${b.asOfDate ? ' — as of ' + b.asOfDate : ''}</h3>
             <table class="sch" style="margin-bottom:6px;"><tbody>
@@ -14766,14 +14804,12 @@ ${extraPages}
               <table class="sch" style="margin-bottom:6px;"><tbody>
                 ${manualRows.map(([lbl,v]) => `<tr><td style="width:60%;">${lbl}</td><td class="num">${money(v)}</td></tr>`).join('')}
               </tbody></table>` : ''}
-            <div style="font-size:10px;line-height:1.5;padding:6px 10px;border:0.5px solid #c8dcef;background:#f7fbfe;border-radius:4px;">${summaryHtml}</div>
             ${pl ? `
               <div style="margin-top:6px;font-size:10px;font-weight:700;color:#15803d;">📈 Profit &amp; Loss${pl.periodLabel?` — ${pl.periodLabel}`:''}</div>
               ${plRows.length ? `
                 <table class="sch" style="margin-bottom:4px;"><tbody>
                   ${plRows.map(([lbl,v]) => `<tr><td style="width:40%;">${lbl}</td><td class="num">${money(v)}</td></tr>`).join('')}
                 </tbody></table>` : ''}
-              <div style="font-size:10px;line-height:1.5;padding:6px 10px;border:0.5px solid #d4e9d4;background:#f0fdf4;border-radius:4px;">${plSummaryHtml}</div>
             ` : ''}
           `;
         }).join('')}
@@ -16304,15 +16340,24 @@ ${anyDepr ? '<div class="foot">Net = stated Value × (1 − lender Depreciation 
         const liabOtherTot  = nn(data.liabTaxes)+nn(data.liabOther1Amt)+nn(data.liabOther2Amt);
         const assetSum = sch1+sch2+sch3Cash+sch4+sch5Primary+sch5Other+assetOtherTot;
         const liabSum  = sch6+sch7+sch3Loans+sch5MortPri+sch5MortOth+liabOtherTot;
-        const nw = assetSum - liabSum;
+        // Net Worth now includes the owner's share of each linked
+        // business's equity — same treatment as linked entities on the
+        // ag sheet (Investment in Related Entities is an asset).
+        const nw = assetSum - liabSum; // base NW (before business equity)
         // Linked business roll-up
         const biz = data.pfsLinkedBusinesses || [];
         // Business roll-up uses adjusted figures when manual adjustments
-        // were entered (asset the client forgot, a new loan that posted
-        // after the as-of date, etc.).
+        // were entered. Equity × ownership% is what flows into the
+        // personal net worth as an investment asset.
         const bizAssets = biz.reduce((s,b)=>s+nn(b.extract?.totalAssets)+(b.manualAssets||[]).reduce((ss,r)=>ss+nn(r.amount),0),0);
         const bizLiabs  = biz.reduce((s,b)=>s+nn(b.extract?.totalLiabilities)+(b.manualLiabilities||[]).reduce((ss,r)=>ss+nn(r.amount),0),0);
         const bizEquity = bizAssets - bizLiabs;
+        const bizEquityShare = biz.reduce((s,b)=>{
+          const adjA = nn(b.extract?.totalAssets) + (b.manualAssets||[]).reduce((ss,r)=>ss+nn(r.amount),0);
+          const adjL = nn(b.extract?.totalLiabilities) + (b.manualLiabilities||[]).reduce((ss,r)=>ss+nn(r.amount),0);
+          const pct = Math.max(0, Math.min(100, Number(b.ownershipPct ?? 100)));
+          return s + (adjA - adjL) * (pct/100);
+        }, 0);
         const aA = data.applicantA || {};
         const aB = data.applicantB || {};
         const annualIncA = numVal(aA.incSalary)+numVal(aA.incBonus)+numVal(aA.incDividendsInt)+numVal(aA.incRentalNet)+numVal(aA.incAlimony)+numVal(aA.incOther);
@@ -16345,7 +16390,25 @@ ${anyDepr ? '<div class="foot">Net = stated Value × (1 − lender Depreciation 
                     {nn(data.assetOther2Amt) > 0 && <div className="ss-row"><span>{data.assetOther2Desc || 'Other'}</span><span>{fmt(data.assetOther2Amt)}</span></div>}
                   </div>
                 )}
-                <div className="ss-total green-total"><span>TOTAL ASSETS</span><span>{fmt(assetSum)}</span></div>
+                {biz.length > 0 && (
+                  <div className="summary-section">
+                    <div className="ss-label">Investment in Business Entities</div>
+                    {biz.map(b => {
+                      const adjA = nn(b.extract?.totalAssets) + (b.manualAssets||[]).reduce((ss,r)=>ss+nn(r.amount),0);
+                      const adjL = nn(b.extract?.totalLiabilities) + (b.manualLiabilities||[]).reduce((ss,r)=>ss+nn(r.amount),0);
+                      const pct = Math.max(0, Math.min(100, Number(b.ownershipPct ?? 100)));
+                      const share = (adjA - adjL) * (pct/100);
+                      return (
+                        <div key={b.id} className="ss-row" style={{color:'#2d5a8e',fontStyle:'italic'}}>
+                          <span>{b.businessName}{pct !== 100 && <span style={{fontSize:'.72rem',color:'#6b7280',marginLeft:6}}>({pct}% of {fmt(adjA - adjL)})</span>}</span>
+                          <span>{fmt(share)}</span>
+                        </div>
+                      );
+                    })}
+                    <div className="ss-subtotal"><span>Total business equity share</span><span>{fmt(bizEquityShare)}</span></div>
+                  </div>
+                )}
+                <div className="ss-total green-total"><span>TOTAL ASSETS</span><span>{fmt(assetSum + bizEquityShare)}</span></div>
               </div>
               <div>
                 <h3 className="col-head liab-head">LIABILITIES</h3>
@@ -16367,8 +16430,13 @@ ${anyDepr ? '<div class="foot">Net = stated Value × (1 − lender Depreciation 
                 )}
                 <div className="ss-total red-total"><span>TOTAL LIABILITIES</span><span>{fmt(liabSum)}</span></div>
                 <div className="net-section">
-                  <div className="net-row nw"><span>NET WORTH</span><span className={nw >= 0 ? "green" : "red"}>{fmt(nw)}</span></div>
-                  <div className="net-row"><span>Debt-to-Asset Ratio</span><span>{assetSum > 0 ? ((liabSum/assetSum)*100).toFixed(1)+"%" : "—"}</span></div>
+                  {bizEquityShare !== 0 && (
+                    <div className="net-row" style={{color:'#2d5a8e'}}>
+                      <span>Business equity share (included in assets)</span><span>{fmt(bizEquityShare)}</span>
+                    </div>
+                  )}
+                  <div className="net-row nw"><span>NET WORTH</span><span className={(nw + bizEquityShare) >= 0 ? "green" : "red"}>{fmt(nw + bizEquityShare)}</span></div>
+                  <div className="net-row"><span>Debt-to-Asset Ratio</span><span>{(assetSum + bizEquityShare) > 0 ? ((liabSum/(assetSum + bizEquityShare))*100).toFixed(1)+"%" : "—"}</span></div>
                   {annualTot > 0 && (
                     <div className="net-row"><span>Combined Annual Income</span><span>{fmt(annualTot)}</span></div>
                   )}
@@ -16417,9 +16485,9 @@ ${anyDepr ? '<div class="foot">Net = stated Value × (1 − lender Depreciation 
                     );
                   })}
                 </div>
-                <div style={{marginTop:10,padding:'6px 10px',background:'white',borderRadius:6,display:'flex',justifyContent:'space-between',fontSize:'.8rem',fontWeight:700}}>
-                  <span style={{color:'#2d5a8e'}}>Business roll-up (owner's view)</span>
-                  <span>Assets {fmt(bizAssets)} · Liab {fmt(bizLiabs)} · <span style={{color:bizEquity>=0?'#15803d':'#991b1b'}}>Equity {fmt(bizEquity)}</span></span>
+                <div style={{marginTop:10,padding:'6px 10px',background:'white',borderRadius:6,display:'flex',justifyContent:'space-between',fontSize:'.8rem',fontWeight:700,flexWrap:'wrap',gap:8}}>
+                  <span style={{color:'#2d5a8e'}}>Business roll-up</span>
+                  <span>Assets {fmt(bizAssets)} · Liab {fmt(bizLiabs)} · Equity {fmt(bizEquity)} · <span style={{color:bizEquityShare>=0?'#15803d':'#991b1b'}}>Owner's share {fmt(bizEquityShare)}</span></span>
                 </div>
               </div>
             )}
