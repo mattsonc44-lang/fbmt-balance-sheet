@@ -15028,9 +15028,13 @@ ${extraPages}
       +"<div>"
       +"<div class='col-head'>EXPENSES</div>"
       +(expRows?"<div class='sec'>Operating Expenses</div><table>"+expRows+"</table>"
-        +"<div class='subtot'><span>Total Operating</span><span>$"+Math.round(budgetOperatingExpenses).toLocaleString()+"</span></div>"
+        +"<div class='subtot'><span>Total Operating</span><span>$"+Math.round(budgetOperatingExpensesBase).toLocaleString()+"</span></div>"
         +(prepaidTotal>0?"<div style='font-size:7pt;color:#15803d;font-style:italic;padding:2pt 0'>Pre-paid excluded: $"+Math.round(prepaidTotal).toLocaleString()+"</div>":"")
         :"")
+      +(budgetInterestExpense > 0
+        ? "<div class='sec'>Projected Interest</div><table><tr><td>Op "+Math.round(budgetOperatingExpensesBase).toLocaleString()+" &times; "+budgetInterestUsage+"% usage &times; "+budgetInterestRate+"% rate</td><td class='r'>$"+Math.round(budgetInterestExpense).toLocaleString()+"</td></tr></table>"
+          +"<div class='subtot'><span>Total Operating + Interest</span><span>$"+Math.round(budgetOperatingExpenses).toLocaleString()+"</span></div>"
+        : "")
       +(debtPersonalRows?"<div class='sec'>Term Debt</div><table>"+debtPersonalRows+"</table>":"")
       +(debtCorpRows?"<div class='sec'>Corp Pays</div><table>"+debtCorpRows+"</table>":"")
       +(propDebtRows?"<div class='sec'>Proposed New Debt</div><table>"+propDebtRows+"</table>":"")
