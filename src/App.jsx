@@ -10639,6 +10639,41 @@ Question: ${q}`,
   };
   const removeRow = (k, idx) => setData(d => ({ ...d, [k]: d[k].filter((_,i) => i !== idx) }));
 
+  // Transfer one row between Titled Vehicles and Machinery — handy when
+  // something was entered on the wrong tab. Maps fields both ways; losses
+  // (fuel on a vehicle → nothing on machinery, size on machinery → nothing
+  // on a vehicle) are expected and logged in the confirm prompt.
+  const transferAssetRow = (fromField, idx) => {
+    const src = data[fromField]?.[idx];
+    if (!src) return;
+    const toField = fromField === 'vehicles' ? 'machinery' : 'vehicles';
+    const label = `${src.year||''} ${src.make||''}`.trim() || '(this row)';
+    const toLabel = toField === 'machinery' ? 'Machinery & Equipment' : 'Titled Vehicles';
+    if (!window.confirm(`Move "${label}" from ${fromField === 'vehicles' ? 'Titled Vehicles' : 'Machinery & Equipment'} to ${toLabel}?\n\nFields that don't exist on the other section will be dropped.`)) return;
+    const mapped = fromField === 'vehicles'
+      ? { // vehicle → machinery
+          year: src.year||'', make: src.make||'',
+          size: src.mileage ? `${Number(String(src.mileage).replace(/[^0-9]/g,''))||''} mi` : '',
+          serial: src.vin||'',
+          condition: src.condition||'',
+          value: src.value||'', depreciation: src.depreciation||'',
+          collateral: src.collateral,
+        }
+      : { // machinery → vehicle
+          year: src.year||'', make: src.make||'',
+          vin: src.serial||'',
+          mileage: '', fuel: '',
+          condition: src.condition||'',
+          value: src.value||'', depreciation: src.depreciation||'',
+          collateral: src.collateral,
+        };
+    setData(d => ({
+      ...d,
+      [fromField]: (d[fromField]||[]).filter((_,i) => i !== idx),
+      [toField]:   [ ...(d[toField]||[]), mapped ],
+    }));
+  };
+
 
   const toggleFolder = (name) => {
     setOpenFolders(f => ({ ...f, [name]: !f[name] }));
@@ -14115,8 +14150,10 @@ Rules:
     const W = window.open("","_blank","width=850,height=1100");
     if (!W) { alert("Please allow popups."); return; }
 
-    // Get main client BS HTML, strip </body></html> so we can append
-    const mainHTML = makeBSHTML(data, true, '', linkedEntityNWMap);
+    // Get main client BS HTML, strip </body></html> so we can append.
+    // Pass machPriceCheck so the appended machinery-comp page prints
+    // inside the packet, same as a standalone Print Balance Sheet.
+    const mainHTML = makeBSHTML(data, true, '', linkedEntityNWMap, machPriceCheck);
     const mainBody = mainHTML.replace('</body></html>', '');
 
     // Main client's budget page — only if they have actual budget data, using the same format as Print Budget
@@ -17057,6 +17094,11 @@ ${anyDepr ? '<div class="foot">Net = stated Value × (1 − lender Depreciation 
                   {'$' + Math.round(_net).toLocaleString()}
                 </div>
                 <CollChk field="vehicles" i={i} r={r} />
+                <button type="button" onClick={()=>transferAssetRow("vehicles", i)}
+                  title="Move this row to Machinery & Equipment"
+                  style={{background:'transparent',border:'1px solid #2d5a8e',color:'#2d5a8e',borderRadius:5,padding:'2px 6px',fontSize:'.7rem',fontWeight:700,cursor:'pointer',fontFamily:'inherit',marginRight:4}}>
+                  → Mach
+                </button>
                 <button className="remove-btn" onClick={()=>removeRow("vehicles",i)}>x</button>
               </div>
               {chk && (chk.status === 'high' || chk.status === 'low' || chk.status === 'ok' || chk.status === 'unknown') && (
@@ -17192,6 +17234,11 @@ ${anyDepr ? '<div class="foot">Net = stated Value × (1 − lender Depreciation 
                   )}
                 </div>
                 <CollChk field="machinery" i={i} r={r} />
+                <button type="button" onClick={()=>transferAssetRow("machinery", i)}
+                  title="Move this row to Titled Vehicles"
+                  style={{background:'transparent',border:'1px solid #2d5a8e',color:'#2d5a8e',borderRadius:5,padding:'2px 6px',fontSize:'.7rem',fontWeight:700,cursor:'pointer',fontFamily:'inherit',marginRight:4}}>
+                  → Veh
+                </button>
                 <button className="remove-btn" onClick={()=>removeRow("machinery",i)}>x</button>
               </div>
               {chk && (chk.status === 'high' || chk.status === 'low' || chk.status === 'ok' || chk.status === 'unknown') && (
