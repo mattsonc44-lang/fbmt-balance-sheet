@@ -14156,14 +14156,22 @@ Rules:
     const mainHTML = makeBSHTML(data, true, '', linkedEntityNWMap, machPriceCheck);
     const mainBody = mainHTML.replace('</body></html>', '');
 
+    // Splice a full budget page (style + body) into the packet. The body
+    // slice alone drops the <style> block, which collapses the two-column
+    // grid into a single stacked column — so grab the <style> too and
+    // emit it inside the page wrapper.
+    const spliceBudgetPage = (bHTML) => {
+      const styleStart = bHTML.indexOf('<style>');
+      const styleEnd = bHTML.indexOf('</style>') + '</style>'.length;
+      const styleBlock = (styleStart >= 0 && styleEnd > styleStart) ? bHTML.slice(styleStart, styleEnd) : '';
+      const bodyStart = bHTML.indexOf('<body>') + 6;
+      const bodyEnd   = bHTML.lastIndexOf('</body>');
+      return '<div style="page-break-before:always">' + styleBlock + bHTML.slice(bodyStart, bodyEnd) + '</div>';
+    };
+
     // Main client's budget page — only if they have actual budget data, using the same format as Print Budget
     const mainHasBudget = budgetTotalIncome > 1 || budgetOperatingExpenses > 1;
-    const mainBudgetPage = mainHasBudget ? (() => {
-      const bHTML = buildBudgetHTML();
-      const bodyStart = bHTML.indexOf('<body>') + 6;
-      const bodyEnd = bHTML.lastIndexOf('</body>');
-      return '<div style="page-break-before:always">' + bHTML.slice(bodyStart, bodyEnd) + '</div>';
-    })() : '';
+    const mainBudgetPage = mainHasBudget ? spliceBudgetPage(buildBudgetHTML()) : '';
 
     // Build entity pages using the same full template
     const entityBSPages = linkedData.map(d => {
@@ -14183,10 +14191,7 @@ Rules:
       const hasMisc  = (d.budgetMisc||[]).some(r => r.description || n2(r.amount));
       const hasExp   = (d.budgetExpenses||[]).some(r => r.description || n2(r.amount));
       if (!hasCrops && !hasLs && !hasMisc && !hasExp) return '';
-      const bHTML = buildBudgetHTMLFor(d);
-      const bodyStart = bHTML.indexOf('<body>') + 6;
-      const bodyEnd = bHTML.lastIndexOf('</body>');
-      return '<div style="page-break-before:always">' + bHTML.slice(bodyStart, bodyEnd) + '</div>';
+      return spliceBudgetPage(buildBudgetHTMLFor(d));
     }).join('');
 
     // ↓↓↓ Old entity-budget builder — retained as dead code for reference;
