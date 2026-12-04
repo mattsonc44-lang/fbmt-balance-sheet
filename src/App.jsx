@@ -15005,8 +15005,14 @@ ${extraPages}
     // main client path calls buildBudgetHTMLFor(data); the Lender Package
     // path calls it once per linked entity so entity budget pages match
     // the main client budget page byte-for-byte.
-    const buildBudgetHTMLFor = (d) => {
+    const buildBudgetHTMLFor = (d, opts = {}) => {
       const nn = v => Number(String(v||'').replace(/[^0-9.-]/g,''))||0;
+      // opts.corpPersonalDebt — rows of personal debt routed to THIS
+      // sheet as a corp payer, computed cross-sheet. Only passed when
+      // building the main-client page (entities don't have the scan).
+      const corpPersonalDebtRows = Array.isArray(opts.corpPersonalDebt)
+        ? opts.corpPersonalDebt.filter(r => r.annualPmt && nn(r.annualPmt) > 0)
+        : [];
       const ins = !!d.budgetInsuranceEnabled;
       const cropRows2 = (d.budgetCrops||[]).filter(r=>r.crop||r.acres).map(r => {
         const cp = (!r.contracted && !r.customPrice) ? commodityPrices.find(p=>p.name&&r.crop&&p.name.toLowerCase()===r.crop.toLowerCase()) : null;
@@ -15067,9 +15073,13 @@ ${extraPages}
       const bOp    = bOpBase + bInt;
       const bDebtSvc = [...termPersonal,...rePersonal,...termCorp,...reCorp,...(d.budgetProposedDebt||[]).filter(r=>r.description&&nn(r.annualPmt)>0)]
                       .reduce((s,r)=>s+nn(r.annualPmt),0);
-      const bExp   = bOp + bDebtSvc;
+      const corpPdTotal = corpPersonalDebtRows.reduce((s,r)=>s+nn(r.annualPmt),0);
+      const bExp   = bOp + bDebtSvc + corpPdTotal;
       const bNet   = bInc - bExp;
       const bNetInsured = bIncInsured - bExp;
+      const personalDebtRowsHtml = corpPersonalDebtRows.map(r =>
+        "<tr><td>"+(r.creditor||'')+" <em style='color:#7a4f00'>("+(r.owner||'')+")</em></td><td class='r' style='color:#7a4f00'>$"+Math.round(nn(r.annualPmt)).toLocaleString()+"</td></tr>"
+      ).join('');
       const insCols2 = ins ? "<th class='r' style='color:#15803d'>Guar.Yield</th><th class='r' style='color:#15803d'>Guar.Price</th><th class='r' style='color:#15803d'>Ins.Total</th>" : "";
       return "<!DOCTYPE html><html><head><title>Budget - "+(d.clientName||'')+"</title><style>"
         +"body{font-family:Arial,sans-serif;font-size:8pt;margin:.45in .4in;color:#000;}"
@@ -15118,6 +15128,7 @@ ${extraPages}
         +(debtCorpRows2?"<div class='sec'>Corp Pays</div><table>"+debtCorpRows2+"</table>":'')
         +(propDebtRows2?"<div class='sec'>Proposed New Debt</div><table>"+propDebtRows2+"</table>":'')
         +((debtPersonalRows2||debtCorpRows2||propDebtRows2)?"<div class='subtot'><span>Total Debt Service</span><span>$"+Math.round(bDebtSvc).toLocaleString()+"</span></div>":'')
+        +(personalDebtRowsHtml?"<div class='sec' style='color:#7a4f00'>Personal Debt (paid by this entity)</div><table>"+personalDebtRowsHtml+"</table><div class='subtot' style='color:#7a4f00'><span>Personal Debt Subtotal</span><span>$"+Math.round(corpPdTotal).toLocaleString()+"</span></div>":'')
         +"<div class='tot'><span>TOTAL EXPENSES</span><span>$"+Math.round(bExp).toLocaleString()+"</span></div>"
         +"<div class='net' style='"+(bNet>=0?'background:#e8f5ea;':'background:#fce8e8;')+"'>"
         +"<span>"+(bNet>=0?'BORROWER MARGIN (Net Income)':'BORROWER MARGIN (Net Loss)')+"</span>"
@@ -15130,7 +15141,14 @@ ${extraPages}
         +"</body></html>";
     };
 
-    const buildBudgetHTML = () => {
+    // The one-and-only Budget printer — both the standalone Print Budget
+    // button and every Lender Package budget page flow through this
+    // wrapper so the layout stays identical across every exit.
+    const buildBudgetHTML = () => buildBudgetHTMLFor(data, { corpPersonalDebt });
+
+    // ↓↓↓ Original closure-based builder kept as dead reference code. The
+    // unified buildBudgetHTMLFor above is the single source of truth. ↓↓↓
+    const _oldBuildBudgetHTML = () => {
     const corpPDTotal = corpPersonalDebt.filter(r=>r.annualPmt&&numVal(r.annualPmt)>0).reduce((s,r)=>s+numVal(r.annualPmt),0);
     const totalExp = budgetTotalExpenses + corpPDTotal;
     const netInc = budgetTotalIncome - totalExp;
