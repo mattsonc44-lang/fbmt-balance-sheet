@@ -14173,8 +14173,25 @@ Rules:
       return '<div style="page-break-before:always">' + eHTML.slice(bodyStart, bodyEnd) + '</div>';
     }).join('');
 
-    // Build entity budget pages — same format as the main budget (crop insurance columns + dual margin)
+    // Build entity budget pages using the EXACT same format as the main
+    // client's budget (Print Budget layout) — buildBudgetHTMLFor(d)
+    // produces identical HTML for any sheet.
     const entityBudgetPages = linkedData.map(d => {
+      // Skip entities with no budget data populated.
+      const hasCrops = (d.budgetCrops||[]).some(r => r.crop || n2(r.acres));
+      const hasLs    = (d.budgetLivestock||[]).some(r => r.type || n2(r.head));
+      const hasMisc  = (d.budgetMisc||[]).some(r => r.description || n2(r.amount));
+      const hasExp   = (d.budgetExpenses||[]).some(r => r.description || n2(r.amount));
+      if (!hasCrops && !hasLs && !hasMisc && !hasExp) return '';
+      const bHTML = buildBudgetHTMLFor(d);
+      const bodyStart = bHTML.indexOf('<body>') + 6;
+      const bodyEnd = bHTML.lastIndexOf('</body>');
+      return '<div style="page-break-before:always">' + bHTML.slice(bodyStart, bodyEnd) + '</div>';
+    }).join('');
+
+    // ↓↓↓ Old entity-budget builder — retained as dead code for reference;
+    // the real path is the simpler block above. ↓↓↓
+    const _oldEntityBudgetPages = false && linkedData.map(d => {
       const insEnabled = !!d.budgetInsuranceEnabled;
       const bCrop=(d.budgetCrops||[]).reduce((s,r)=>{
         const cp=(!r.contracted&&!r.customPrice)?commodityPrices.find(p=>p.name&&r.crop&&p.name.toLowerCase()===r.crop.toLowerCase()):null;
@@ -14982,6 +14999,136 @@ ${extraPages}
     W.focus();
     setTimeout(() => { try { W.print(); } catch {} }, 400);
   };
+
+    // Generic budget-HTML builder — produces the exact same two-column
+    // "Print Budget" layout for ANY sheet, not just the open one. The
+    // main client path calls buildBudgetHTMLFor(data); the Lender Package
+    // path calls it once per linked entity so entity budget pages match
+    // the main client budget page byte-for-byte.
+    const buildBudgetHTMLFor = (d) => {
+      const nn = v => Number(String(v||'').replace(/[^0-9.-]/g,''))||0;
+      const ins = !!d.budgetInsuranceEnabled;
+      const cropRows2 = (d.budgetCrops||[]).filter(r=>r.crop||r.acres).map(r => {
+        const cp = (!r.contracted && !r.customPrice) ? commodityPrices.find(p=>p.name&&r.crop&&p.name.toLowerCase()===r.crop.toLowerCase()) : null;
+        const ep = (r.contracted || r.customPrice) ? nn(r.price) : (cp ? nn(cp.price) : nn(r.price));
+        const rv = nn(r.acres)*nn(r.yieldPerAcre)*ep*(nn(r.share||'100')/100);
+        const it = ins ? nn(r.acres)*nn(r.insYield)*nn(r.insPrice)*(nn(r.share||'100')/100) : 0;
+        return "<tr><td>"+(r.crop||'')+"</td><td class='r'>"+(r.acres||'')+"</td><td class='r'>"+(r.yieldPerAcre||'')+" "+(r.unit||'')+"</td><td class='r'>$"+ep.toFixed(2)+(r.contracted?" <em style='color:#6B0E1E'>C</em>":'')+"</td><td class='r'>"+(r.share||'100')+"%</td><td class='r'>$"+Math.round(rv).toLocaleString()+"</td>"
+          +(ins?"<td class='r' style='color:#555'>"+(r.insYield||'')+"</td><td class='r' style='color:#555'>$"+(r.insPrice||'—')+"</td><td class='r' style='color:#15803d;font-weight:700'>$"+Math.round(it).toLocaleString()+"</td>":'')
+          +"</tr>";
+      }).join('');
+      const lsRows2 = (d.budgetLivestock||[]).filter(r=>r.type||r.head).map(r => {
+        const ep = nn((typeof lookupPrice === 'function' ? lookupPrice(r.type) : null) || r.price);
+        const rv = nn(r.head)*nn(r.lbs)*ep;
+        return "<tr><td>"+(r.type||'')+"</td><td class='r'>"+(r.head||'')+"</td><td class='r'>"+(r.lbs||'')+" lbs</td><td class='r'>$"+ep.toFixed(2)+"/lb</td><td class='r'></td><td class='r'>$"+Math.round(rv).toLocaleString()+"</td>"+(ins?"<td></td><td></td><td></td>":'')+"</tr>";
+      }).join('');
+      const miscRows2 = (d.budgetMisc||[]).filter(r=>r.description||r.amount).map(r =>
+        "<tr><td colspan='"+(ins?9:6)+"'>"+(r.description||'')+"</td><td class='r'>$"+Math.round(nn(r.amount)).toLocaleString()+"</td></tr>"
+      ).join('');
+      const expRows2 = (d.budgetExpenses||[]).filter(r=>r.description||r.amount).map(r =>
+        "<tr style='"+(r.prepaid?'color:#15803d;':'')+"'><td>"+(r.description||'')+(r.prepaid?' <em>(pre-paid)</em>':'')+"</td><td class='r'"+(r.prepaid?" style='text-decoration:line-through;color:#15803d;'":'')+">$"+Math.round(nn(r.amount)).toLocaleString()+"</td></tr>"
+      ).join('');
+      const prepaidTotal2 = (d.budgetExpenses||[]).filter(r=>r.prepaid&&nn(r.amount)>0).reduce((s,r)=>s+nn(r.amount),0);
+      const propDebtRows2 = (d.budgetProposedDebt||[]).filter(r=>r.description&&nn(r.annualPmt)>0).map(r =>
+        "<tr><td>"+r.description+" <em style='color:#6B0E1E'>(proposed)</em></td><td class='r'>$"+Math.round(nn(r.annualPmt)).toLocaleString()+"</td></tr>"
+      ).join('');
+      // Per-sheet debt split: term + RE, filter out corp-paid vs. corp-paid.
+      const nonCorp = r => !(r.corpPaidBy || r.corpPaid);
+      const termPersonal = (d.intermediatDebt||[]).filter(nonCorp).filter(r=>nn(r.annualPmt)>0);
+      const rePersonal   = (d.reDebt||[]).filter(nonCorp).filter(r=>nn(r.annualPmt)>0)
+                          .concat((d.reCurrent||[]).filter(nonCorp).filter(r=>nn(r.annualPmt)>0));
+      const termCorp     = (d.intermediatDebt||[]).filter(r=>r.corpPaidBy||r.corpPaid).filter(r=>nn(r.annualPmt)>0);
+      const reCorp       = (d.reDebt||[]).filter(r=>r.corpPaidBy||r.corpPaid).filter(r=>nn(r.annualPmt)>0)
+                          .concat((d.reCurrent||[]).filter(r=>r.corpPaidBy||r.corpPaid).filter(r=>nn(r.annualPmt)>0));
+      const debtPersonalRows2 = [...termPersonal, ...rePersonal].map(r =>
+        "<tr><td>"+(r.creditor||r.lienHolder||'')+(r.security?" ("+r.security+")":'')+"</td><td class='r'>$"+Math.round(nn(r.annualPmt)).toLocaleString()+"</td></tr>"
+      ).join('');
+      const debtCorpRows2 = [...termCorp, ...reCorp].map(r =>
+        "<tr><td>"+(r.creditor||r.lienHolder||'')+(r.security?" ("+r.security+")":' ')+" <em style='color:#2d5a8e'>(corp pays)</em></td><td class='r' style='color:#2d5a8e'>$"+Math.round(nn(r.annualPmt)).toLocaleString()+"</td></tr>"
+      ).join('');
+      // Totals
+      const bCrop  = (d.budgetCrops||[]).reduce((s,r)=>{
+        const cp = (!r.contracted && !r.customPrice) ? commodityPrices.find(p=>p.name&&r.crop&&p.name.toLowerCase()===r.crop.toLowerCase()) : null;
+        const ep = (r.contracted || r.customPrice) ? nn(r.price) : (cp ? nn(cp.price) : nn(r.price));
+        return s + nn(r.acres)*nn(r.yieldPerAcre)*ep*(nn(r.share||'100')/100);
+      }, 0);
+      const bInsTot = ins ? (d.budgetCrops||[]).reduce((s,r)=>s+nn(r.acres)*nn(r.insYield)*nn(r.insPrice)*(nn(r.share||'100')/100),0) : 0;
+      const bLS    = (d.budgetLivestock||[]).reduce((s,r)=>{
+        const ep = nn((typeof lookupPrice === 'function' ? lookupPrice(r.type) : null) || r.price);
+        return s + nn(r.head)*nn(r.lbs)*ep;
+      }, 0);
+      const bMisc  = (d.budgetMisc||[]).reduce((s,r)=>s+nn(r.amount),0);
+      const bInc   = bCrop + bLS + bMisc;
+      const bIncInsured = bInsTot + bLS + bMisc;
+      const bOpBase = (d.budgetExpenses||[]).filter(r=>!r.prepaid).reduce((s,r)=>s+nn(r.amount),0);
+      const rate   = (d.budgetInterestRate === '' || d.budgetInterestRate == null) ? 0 : nn(d.budgetInterestRate);
+      const usage  = (d.budgetInterestUsage === '' || d.budgetInterestUsage == null) ? 0 : nn(d.budgetInterestUsage);
+      const bInt   = bOpBase * (usage/100) * (rate/100);
+      const bOp    = bOpBase + bInt;
+      const bDebtSvc = [...termPersonal,...rePersonal,...termCorp,...reCorp,...(d.budgetProposedDebt||[]).filter(r=>r.description&&nn(r.annualPmt)>0)]
+                      .reduce((s,r)=>s+nn(r.annualPmt),0);
+      const bExp   = bOp + bDebtSvc;
+      const bNet   = bInc - bExp;
+      const bNetInsured = bIncInsured - bExp;
+      const insCols2 = ins ? "<th class='r' style='color:#15803d'>Guar.Yield</th><th class='r' style='color:#15803d'>Guar.Price</th><th class='r' style='color:#15803d'>Ins.Total</th>" : "";
+      return "<!DOCTYPE html><html><head><title>Budget - "+(d.clientName||'')+"</title><style>"
+        +"body{font-family:Arial,sans-serif;font-size:8pt;margin:.45in .4in;color:#000;}"
+        +"h1{font-size:13pt;font-weight:700;text-decoration:underline;text-align:center;margin-bottom:2pt;}"
+        +"h2{font-size:11pt;font-weight:700;text-align:center;margin-bottom:6pt;}"
+        +".hdr{display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:8pt;}"
+        +".logo{border:2pt solid #6B0E1E;padding:3pt 6pt;font-weight:900;color:#6B0E1E;font-size:8pt;text-align:center;}"
+        +".name{border-bottom:1pt solid #000;padding-bottom:3pt;margin-bottom:6pt;font-weight:700;font-size:9pt;}"
+        +".cols{display:grid;grid-template-columns:2fr 1fr;gap:14pt;}"
+        +".col-head{background:#000;color:#fff;font-weight:700;font-size:8pt;padding:2pt 5pt;margin-bottom:2pt;}"
+        +".sec{font-style:italic;font-size:7pt;color:#555;margin:4pt 0 1pt;}"
+        +"table{width:100%;border-collapse:collapse;font-size:7pt;margin-bottom:3pt;}"
+        +"th{background:#333;color:#fff;padding:2pt 4pt;text-align:left;font-size:7pt;}"
+        +"th.r{text-align:right;}td{padding:2pt 4pt;border-bottom:.5pt dotted #ddd;vertical-align:middle;}"
+        +"td.r{text-align:right;font-weight:600;}"
+        +".subtot{display:flex;justify-content:space-between;border-top:1pt solid #000;padding-top:2pt;margin:2pt 0;font-weight:700;font-size:8pt;}"
+        +".tot{display:flex;justify-content:space-between;background:#000;color:#fff;padding:2pt 5pt;font-weight:700;font-size:9pt;margin:3pt 0;}"
+        +".net{display:flex;justify-content:space-between;padding:4pt 5pt;font-weight:700;font-size:10pt;margin-top:6pt;border:2pt solid #000;}"
+        +"</style></head><body>"
+        +"<div class='hdr'><div class='logo'><img src='"+FBMT_LOGO+"' alt='First Bank of Montana' style='height:44px;width:auto;'/></div>"
+        +"<div><h1>Annual Agri-Business Budget</h1><h2>First Bank of Montana</h2></div>"
+        +"<div style='text-align:right;font-size:8pt'><strong>Date:</strong> "+(d.asOfDate||'')+"</div></div>"
+        +"<div class='name'>Name: "+(d.clientName||'')+"</div>"
+        +"<div class='cols'>"
+        +"<div>"
+        +"<div class='col-head'>INCOME</div>"
+        +(cropRows2?"<div class='sec'>Crop Income</div><table><tr><th>Crop</th><th class='r'>Acres</th><th class='r'>Yield</th><th class='r'>Price</th><th class='r'>Share</th><th class='r'>Your Value</th>"+insCols2+"</tr>"+cropRows2+"</table>"
+          +"<div class='subtot'><span>Total Your Value</span><span>$"+Math.round(bCrop).toLocaleString()+"</span></div>"
+          +(ins?"<div class='subtot' style='color:#15803d'><span>Total Insurance Value</span><span>$"+Math.round(bInsTot).toLocaleString()+"</span></div>":'')
+          :'')
+        +(lsRows2?"<div class='sec'>Livestock Income</div><table><tr><th>Type</th><th class='r'>Head</th><th class='r'>Wt</th><th class='r'>Price</th><th class='r'></th><th class='r'>Value</th>"+(ins?"<th></th><th></th><th></th>":'')+"</tr>"+lsRows2+"</table><div class='subtot'><span>Livestock Income</span><span>$"+Math.round(bLS).toLocaleString()+"</span></div>":'')
+        +(miscRows2?"<div class='sec'>Miscellaneous Income</div><table>"+miscRows2+"</table><div class='subtot'><span>Misc Income</span><span>$"+Math.round(bMisc).toLocaleString()+"</span></div>":'')
+        +"<div class='tot'><span>TOTAL INCOME</span><span>$"+Math.round(bInc).toLocaleString()+"</span></div>"
+        +"</div>"
+        +"<div>"
+        +"<div class='col-head'>EXPENSES</div>"
+        +(expRows2?"<div class='sec'>Operating Expenses</div><table>"+expRows2+"</table>"
+          +"<div class='subtot'><span>Total Operating</span><span>$"+Math.round(bOpBase).toLocaleString()+"</span></div>"
+          +(prepaidTotal2>0?"<div style='font-size:7pt;color:#15803d;font-style:italic;padding:2pt 0'>Pre-paid excluded: $"+Math.round(prepaidTotal2).toLocaleString()+"</div>":'')
+          :'')
+        +(bInt > 0
+          ? "<div class='sec'>Projected Interest</div><table><tr><td>Op "+Math.round(bOpBase).toLocaleString()+" &times; "+usage+"% usage &times; "+rate+"% rate</td><td class='r'>$"+Math.round(bInt).toLocaleString()+"</td></tr></table>"
+            +"<div class='subtot'><span>Operating + Interest</span><span>$"+Math.round(bOp).toLocaleString()+"</span></div>"
+          : '')
+        +(debtPersonalRows2?"<div class='sec'>Term Debt</div><table>"+debtPersonalRows2+"</table>":'')
+        +(debtCorpRows2?"<div class='sec'>Corp Pays</div><table>"+debtCorpRows2+"</table>":'')
+        +(propDebtRows2?"<div class='sec'>Proposed New Debt</div><table>"+propDebtRows2+"</table>":'')
+        +((debtPersonalRows2||debtCorpRows2||propDebtRows2)?"<div class='subtot'><span>Total Debt Service</span><span>$"+Math.round(bDebtSvc).toLocaleString()+"</span></div>":'')
+        +"<div class='tot'><span>TOTAL EXPENSES</span><span>$"+Math.round(bExp).toLocaleString()+"</span></div>"
+        +"<div class='net' style='"+(bNet>=0?'background:#e8f5ea;':'background:#fce8e8;')+"'>"
+        +"<span>"+(bNet>=0?'BORROWER MARGIN (Net Income)':'BORROWER MARGIN (Net Loss)')+"</span>"
+        +"<span>$"+Math.round(Math.abs(bNet)).toLocaleString()+"</span></div>"
+        +(ins?"<div class='net' style='border-color:#15803d;color:#15803d;"+(bNetInsured>=0?'background:#e8f5ea;':'background:#fce8e8;')+"'>"
+          +"<span>🛡 "+(bNetInsured>=0?'INSURANCE MARGIN (Net Income)':'INSURANCE MARGIN (Net Loss)')+"</span>"
+          +"<span>$"+Math.round(Math.abs(bNetInsured)).toLocaleString()+"</span></div>":'')
+        +"</div>"
+        +"</div>"
+        +"</body></html>";
+    };
 
     const buildBudgetHTML = () => {
     const corpPDTotal = corpPersonalDebt.filter(r=>r.annualPmt&&numVal(r.annualPmt)>0).reduce((s,r)=>s+numVal(r.annualPmt),0);
