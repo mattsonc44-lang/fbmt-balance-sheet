@@ -11533,17 +11533,21 @@ If no budget page exists, return {"budgetCrops":[],"budgetLivestock":[],"budgetM
               (Array.isArray(bParsed.budgetExpenses) && bParsed.budgetExpenses.length)
             );
             if (hasBudget) {
-              setImportData(prev => ({
-                ...prev,
-                budgetCrops: bParsed.budgetCrops?.length ? bParsed.budgetCrops : prev.budgetCrops,
-                budgetLivestock: bParsed.budgetLivestock?.length ? bParsed.budgetLivestock : prev.budgetLivestock,
-                budgetMisc: bParsed.budgetMisc?.length ? bParsed.budgetMisc : prev.budgetMisc,
-                budgetExpenses: bParsed.budgetExpenses?.length ? bParsed.budgetExpenses : prev.budgetExpenses,
-                budgetProposedDebt: bParsed.budgetProposedDebt?.length ? bParsed.budgetProposedDebt : prev.budgetProposedDebt,
-                budgetInterestRate: bParsed.budgetInterestRate || prev.budgetInterestRate,
-                budgetInterestUsage: bParsed.budgetInterestUsage || prev.budgetInterestUsage,
-                budgetIncluded: true,
-              }));
+              // applyImport() reads from a SEPARATE importBudget state —
+              // writing to importData here would never land. Set the
+              // dedicated budget state + the include flag so the preview
+              // picks it up.
+              setImportBudget({
+                budgetCrops:         Array.isArray(bParsed.budgetCrops) ? bParsed.budgetCrops : [],
+                budgetLivestock:     Array.isArray(bParsed.budgetLivestock) ? bParsed.budgetLivestock : [],
+                budgetMisc:          Array.isArray(bParsed.budgetMisc) ? bParsed.budgetMisc : [],
+                budgetExpenses:      Array.isArray(bParsed.budgetExpenses) ? bParsed.budgetExpenses : [],
+                budgetProposedDebt:  Array.isArray(bParsed.budgetProposedDebt) ? bParsed.budgetProposedDebt : [],
+                budgetInterestRate:  bParsed.budgetInterestRate || '',
+                budgetInterestUsage: bParsed.budgetInterestUsage || '',
+                budgetIncluded:      true,
+              });
+              setImportBudgetInclude(true);
             }
           }
         } catch (e) {
