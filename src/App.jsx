@@ -11492,6 +11492,65 @@ Question: ${q}`,
         setImportData(merged);
         if (merged.asOfDate) setImportDate(merged.asOfDate);
         setImportError("");
+
+        // Second pass — try to pull a budget / cash-flow / projection
+        // page out of the same PDF if one is present. The extractor
+        // returns null fields when no budget section exists, so we only
+        // apply the result when it actually found something.
+        try {
+          const budgResp = await fetch('/.netlify/functions/analyze', {
+            method: 'POST',
+            headers: { 'Content-Type':'application/json', 'x-fbmt-secret': window.FBMT_FUNCTION_SECRET || '' },
+            body: JSON.stringify({
+              model: 'claude-sonnet-4-5',
+              max_tokens: 3000,
+              system: `You extract the ANNUAL BUDGET / CASH FLOW PROJECTION page from a bank's lender-package PDF. Return ONLY valid JSON (no prose) with these keys:
+{
+  "budgetCrops": [{"crop":"","acres":"","yieldPerAcre":"","unit":"bu","price":"","share":"100","contracted":false}],
+  "budgetLivestock": [{"type":"","head":"","lbs":"","price":""}],
+  "budgetMisc": [{"description":"","amount":""}],
+  "budgetExpenses": [{"description":"","amount":"","prepaid":false}],
+  "budgetProposedDebt": [{"description":"","annualPmt":""}],
+  "budgetInterestRate": "",
+  "budgetInterestUsage": ""
+}
+If no budget page exists, return {"budgetCrops":[],"budgetLivestock":[],"budgetMisc":[],"budgetExpenses":[]}. Skip Debt Service rows — they come from the balance-sheet Intermediate Debt section automatically. Keep expense descriptions exactly as typed on the page.`,
+              messages: [{ role:'user', content: [
+                { type:'document', source:{ type:'base64', media_type:'application/pdf', data: base64 } },
+                { type:'text', text:'Extract the budget / cash flow section as JSON.' },
+              ]}],
+            }),
+          });
+          if (budgResp.ok) {
+            const bJson = await budgResp.json();
+            const bText = (bJson.content||[]).filter(x=>x.type==='text').map(x=>x.text).join('').replace(/```json|```/g,'').trim();
+            let bParsed = null;
+            try { bParsed = JSON.parse(bText); } catch {}
+            const hasBudget = bParsed && (
+              (Array.isArray(bParsed.budgetCrops) && bParsed.budgetCrops.length) ||
+              (Array.isArray(bParsed.budgetLivestock) && bParsed.budgetLivestock.length) ||
+              (Array.isArray(bParsed.budgetMisc) && bParsed.budgetMisc.length) ||
+              (Array.isArray(bParsed.budgetExpenses) && bParsed.budgetExpenses.length)
+            );
+            if (hasBudget) {
+              setImportData(prev => ({
+                ...prev,
+                budgetCrops: bParsed.budgetCrops?.length ? bParsed.budgetCrops : prev.budgetCrops,
+                budgetLivestock: bParsed.budgetLivestock?.length ? bParsed.budgetLivestock : prev.budgetLivestock,
+                budgetMisc: bParsed.budgetMisc?.length ? bParsed.budgetMisc : prev.budgetMisc,
+                budgetExpenses: bParsed.budgetExpenses?.length ? bParsed.budgetExpenses : prev.budgetExpenses,
+                budgetProposedDebt: bParsed.budgetProposedDebt?.length ? bParsed.budgetProposedDebt : prev.budgetProposedDebt,
+                budgetInterestRate: bParsed.budgetInterestRate || prev.budgetInterestRate,
+                budgetInterestUsage: bParsed.budgetInterestUsage || prev.budgetInterestUsage,
+                budgetIncluded: true,
+              }));
+            }
+          }
+        } catch (e) {
+          // Budget extraction is best-effort; failure doesn't block the
+          // BS import. Just log for the console.
+          console.warn('Budget PDF extract failed:', e);
+        }
       } catch(err) {
         setImportError("PDF extraction failed: " + (err.message || err));
       }
@@ -14131,6 +14190,13 @@ Rules:
   };
 
   const generateLenderPackage = async () => {
+    // Save-before-print safety net — same as handlePrint. A packet built
+    // from an unsaved sheet disappears on tab-close.
+    if (!originalKey && data.clientName && data.asOfDate && !caOpenShare) {
+      if (window.confirm(`This sheet hasn't been saved yet.\n\nSave "${data.clientName}" (as of ${data.asOfDate}) before building the Lender Package so it doesn't disappear if you close the tab?`)) {
+        try { await saveSheet(); } catch (e) { console.warn('Pre-packet save failed:', e); }
+      }
+    }
     // Fetch linked entity full data
     const linkedEntries = (data.linkedEntities||[]).map(e=>typeof e==='string'?{name:e,date:null}:e);
     const linkedData = (await Promise.all(
@@ -14985,7 +15051,16 @@ ${extraPages}
     W.document.close();
   };
 
-  const handlePrint = (withCover=false, extraPages='') => {
+  const handlePrint = async (withCover=false, extraPages='') => {
+    // Safety net: if this sheet has never been saved (no originalKey),
+    // Supabase has nothing — the sheet only exists in memory. A lender
+    // who prints and closes the tab loses the whole sheet. Auto-save
+    // first, then print. Requires clientName + asOfDate.
+    if (!originalKey && data.clientName && data.asOfDate && !caOpenShare) {
+      if (window.confirm(`This sheet hasn't been saved yet.\n\nSave "${data.clientName}" (as of ${data.asOfDate}) before printing so it doesn't disappear if you close the tab?`)) {
+        try { await saveSheet(); } catch (e) { console.warn('Pre-print save failed:', e); }
+      }
+    }
     const W = window.open("","_blank","width=850,height=1100");
     if (!W) { alert('Print window was blocked — please allow popups for this site.'); return; }
     let html = '';
@@ -15260,7 +15335,12 @@ ${extraPages}
     return html;
   };
 
-  const handlePrintBudget = () => {
+  const handlePrintBudget = async () => {
+    if (!originalKey && data.clientName && data.asOfDate && !caOpenShare) {
+      if (window.confirm(`This sheet hasn't been saved yet.\n\nSave "${data.clientName}" (as of ${data.asOfDate}) before printing the budget so it doesn't disappear if you close the tab?`)) {
+        try { await saveSheet(); } catch (e) { console.warn('Pre-budget-print save failed:', e); }
+      }
+    }
     const W = window.open("","_blank","width=900,height=1100");
     if (!W) return;
     W.document.write(buildBudgetHTML());
