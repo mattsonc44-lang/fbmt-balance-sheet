@@ -4431,6 +4431,314 @@ function CustInp({value,onChange,placeholder,type='text',prefix,style={}}) {
 //   • reDebt           → lienHolder, annualPmt, accruedInterest, principal
 //                        (Oct 2026 — unified RE Debt rolled into customer form)
 // ─────────────────────────────────────────────────────────────────────────────
+// Routes the ?bs= share link to either the ag CustomerBalanceSheetForm or
+// the PFS CustomerPfsForm based on the share row's sheetType. Keeps a
+// single entry URL (?bs=SHAREID) so the lender's UX doesn't change.
+function BalanceSheetShareRouter({ shareId }) {
+  const [kind, setKind] = React.useState(null); // 'ag' | 'pfs' | 'unknown' | 'err'
+  const [err, setErr] = React.useState('');
+  React.useEffect(() => {
+    (async () => {
+      try {
+        const r = await fetch(CUST_SUPABASE_URL()+'/rest/v1/balance_sheet_shares?share_id=eq.'+shareId+'&select=original_data,customer_draft,status,expires_at&limit=1',
+          { headers: custHeaders() });
+        const body = await r.text();
+        if (!r.ok) { setErr('Server error ('+r.status+'): '+body.slice(0,120)); setKind('err'); return; }
+        const rows = JSON.parse(body);
+        if (!Array.isArray(rows) || !rows.length) { setErr('Link not found or expired.'); setKind('err'); return; }
+        const d = rows[0].customer_draft || rows[0].original_data || {};
+        setKind(d.sheetType === 'pfs' ? 'pfs' : 'ag');
+      } catch (e) { setErr(String(e.message||e)); setKind('err'); }
+    })();
+  }, [shareId]);
+  if (kind === null) return <div style={{padding:40,fontFamily:'system-ui',color:'#555'}}>Loading…</div>;
+  if (kind === 'err') return <div style={{padding:40,fontFamily:'system-ui',color:'#991b1b'}}>Could not load the share: {err}</div>;
+  if (kind === 'pfs') return <CustomerPfsForm shareId={shareId} />;
+  return <CustomerBalanceSheetForm shareId={shareId} />;
+}
+
+// ─── CustomerPfsForm ──────────────────────────────────────────────────────
+// Minimal single-page PFS form the customer fills out and submits. Mirrors
+// the lender wizard structurally — same fields, no step gates — so review
+// is quick and every input lands on the right data key for the lender.
+function CustomerPfsForm({ shareId }) {
+  const [stage, setStage] = React.useState('pin');
+  const [pin, setPin] = React.useState('');
+  const [pinErr, setPinErr] = React.useState('');
+  const [shareRow, setShareRow] = React.useState(null);
+  const [data, setData] = React.useState(null);
+  const [saving, setSaving] = React.useState(false);
+  const [submitting, setSubmitting] = React.useState(false);
+  const n = v => Number(String(v||'').replace(/[^0-9.-]/g,''))||0;
+  const fmt = v => '$' + Math.round(n(v)).toLocaleString();
+  const saveTimer = React.useRef(null);
+
+  const verifyPin = async () => {
+    setPinErr('');
+    try {
+      const FIELDS = 'share_id,pin,client_name,as_of_date,expires_at,status,lender_email,original_data,customer_draft';
+      const resp = await fetch(CUST_SUPABASE_URL()+'/rest/v1/balance_sheet_shares?share_id=eq.'+shareId+'&select='+FIELDS+'&limit=1',{headers:custHeaders()});
+      const body = await resp.text();
+      if (!resp.ok) { setPinErr('Server error ('+resp.status+')'); return; }
+      const rows = JSON.parse(body);
+      if (!rows.length) { setPinErr('Link not found or expired.'); return; }
+      const row = rows[0];
+      if (new Date(row.expires_at) < new Date()) { setStage('expired'); return; }
+      if (row.status === 'reviewed') { setStage('reviewed'); return; }
+      if (String(row.pin).trim() !== pin.trim()) { setPinErr('Incorrect PIN. Please check your email.'); return; }
+      setShareRow(row);
+      setData(row.customer_draft || row.original_data || {});
+      setStage('form');
+    } catch (e) { setPinErr(String(e.message||e)); }
+  };
+
+  const saveDraft = async (d) => {
+    try {
+      setSaving(true);
+      await fetch(CUST_SUPABASE_URL()+'/rest/v1/balance_sheet_shares?share_id=eq.'+shareId, {
+        method:'PATCH', headers:{...custHeaders(),'Content-Type':'application/json','Prefer':'return=minimal'},
+        body: JSON.stringify({ customer_draft: d }),
+      });
+    } finally { setSaving(false); }
+  };
+  const bump = (patch) => {
+    const next = { ...data, ...patch };
+    setData(next);
+    if (saveTimer.current) clearTimeout(saveTimer.current);
+    saveTimer.current = setTimeout(() => saveDraft(next), 1500);
+  };
+  const setArr = (field, i, k, v) => {
+    const arr = (data[field] || []).map((r, j) => j === i ? { ...r, [k]: v } : r);
+    bump({ [field]: arr });
+  };
+  const addRow = (field, row) => bump({ [field]: [ ...(data[field] || []), row ] });
+  const rmRow  = (field, i)   => bump({ [field]: (data[field] || []).filter((_, j) => j !== i) });
+  const setA = (k, v) => bump({ applicantA: { ...(data.applicantA||{}), [k]: v } });
+  const setB = (k, v) => bump({ applicantB: { ...(data.applicantB||{}), [k]: v } });
+
+  const submitForm = async () => {
+    if (!window.confirm('Submit this Personal Financial Statement to your lender? You can no longer edit after submission.')) return;
+    setSubmitting(true);
+    try {
+      await fetch(CUST_SUPABASE_URL()+'/rest/v1/balance_sheet_shares?share_id=eq.'+shareId, {
+        method:'PATCH', headers:{...custHeaders(),'Content-Type':'application/json','Prefer':'return=minimal'},
+        body: JSON.stringify({ customer_draft: data, status: 'submitted', submitted_at: new Date().toISOString() }),
+      });
+      setStage('done');
+    } catch (e) { alert('Submit failed: ' + (e.message||e)); }
+    finally { setSubmitting(false); }
+  };
+
+  if (stage === 'pin') {
+    return (
+      <div style={{minHeight:'100vh',background:'#f4f5f7',padding:'40px 16px',fontFamily:'system-ui'}}>
+        <div style={{maxWidth:420,margin:'0 auto',background:'white',borderRadius:12,padding:28,boxShadow:'0 2px 10px rgba(0,0,0,.06)'}}>
+          <div style={{fontSize:'1.2rem',fontWeight:800,color:'#2d5a8e',marginBottom:6}}>Personal Financial Statement</div>
+          <div style={{fontSize:'.85rem',color:'#555',marginBottom:16}}>Your lender at First Bank of Montana sent you a link to complete a PFS. Enter the 6-digit PIN they emailed you.</div>
+          <input type="text" value={pin} onChange={e=>setPin(e.target.value.replace(/\D/g,'').slice(0,6))}
+            placeholder="PIN"
+            style={{width:'100%',fontSize:'1.4rem',letterSpacing:'.4em',textAlign:'center',padding:'10px',border:'1px solid #d1d5db',borderRadius:6,marginBottom:10}} />
+          {pinErr && <div style={{color:'#991b1b',fontSize:'.78rem',marginBottom:10}}>{pinErr}</div>}
+          <button onClick={verifyPin}
+            style={{width:'100%',background:'#2d5a8e',color:'white',border:'none',borderRadius:6,padding:'10px',fontWeight:700,fontSize:'.95rem',cursor:'pointer'}}>
+            Continue
+          </button>
+        </div>
+      </div>
+    );
+  }
+  if (stage === 'expired') return <div style={{padding:40,fontFamily:'system-ui'}}>This link has expired. Please contact your lender for a new one.</div>;
+  if (stage === 'reviewed') return <div style={{padding:40,fontFamily:'system-ui'}}>This PFS has already been reviewed by your lender.</div>;
+  if (stage === 'done') return (
+    <div style={{padding:40,fontFamily:'system-ui',maxWidth:500,margin:'60px auto',textAlign:'center'}}>
+      <div style={{fontSize:'3rem',marginBottom:12}}>✅</div>
+      <div style={{fontSize:'1.2rem',fontWeight:800,color:'#15803d',marginBottom:6}}>PFS Submitted</div>
+      <div style={{color:'#555'}}>Your lender has been notified. You can close this window.</div>
+    </div>
+  );
+
+  // ── Form view ──────────────────────────────────────────────────────────
+  const aA = data?.applicantA || {}, aB = data?.applicantB || {};
+  const Sec = ({ title, children }) => (
+    <div style={{background:'white',borderRadius:10,padding:'16px 18px',marginBottom:14,boxShadow:'0 1px 3px rgba(0,0,0,.06)'}}>
+      <div style={{fontSize:'.9rem',fontWeight:800,color:'#2d5a8e',marginBottom:10}}>{title}</div>
+      {children}
+    </div>
+  );
+  const Fld = ({ label, value, onChange, placeholder='', wide=false }) => (
+    <label style={{display:'flex',flexDirection:'column',gap:3,flex: wide?'2 1 240px':'1 1 140px',minWidth: wide?220:120}}>
+      <span style={{fontSize:'.7rem',color:'#555',fontWeight:600}}>{label}</span>
+      <input type="text" value={value||''} onChange={e=>onChange(e.target.value)} placeholder={placeholder}
+        style={{border:'1px solid #d1d5db',borderRadius:5,padding:'6px 8px',fontSize:'.85rem',fontFamily:'inherit'}} />
+    </label>
+  );
+  const Money = ({ label, value, onChange }) => (
+    <label style={{display:'flex',flexDirection:'column',gap:3,flex:'1 1 130px',minWidth:120}}>
+      <span style={{fontSize:'.7rem',color:'#555',fontWeight:600}}>{label}</span>
+      <div style={{display:'flex',alignItems:'center',gap:4}}>
+        <span style={{color:'#888'}}>$</span>
+        <input type="text" value={value||''} onChange={e=>onChange(e.target.value.replace(/[^0-9.]/g,''))} placeholder="0"
+          style={{flex:1,textAlign:'right',border:'1px solid #d1d5db',borderRadius:5,padding:'6px 8px',fontSize:'.85rem',fontFamily:'inherit'}} />
+      </div>
+    </label>
+  );
+  const applicantBlock = (letter, a, upd) => (
+    <div style={{background:'#f7fbfe',border:'1px solid #c8dcef',borderRadius:8,padding:12,marginBottom:10}}>
+      <div style={{fontWeight:700,color:'#2d5a8e',marginBottom:8,fontSize:'.82rem'}}>Applicant {letter}</div>
+      <div style={{display:'flex',gap:8,flexWrap:'wrap'}}>
+        <Fld label="Name" value={a.name} onChange={v=>upd('name',v)} wide />
+        <Fld label="Address" value={a.address} onChange={v=>upd('address',v)} wide />
+        <Fld label="City" value={a.city} onChange={v=>upd('city',v)} />
+        <Fld label="State" value={a.state} onChange={v=>upd('state',v)} />
+        <Fld label="Zip" value={a.zip} onChange={v=>upd('zip',v)} />
+        <Fld label="Date of Birth" value={a.dob} onChange={v=>upd('dob',v)} placeholder="mm/dd/yyyy" />
+        <Fld label="SSN" value={a.ssn} onChange={v=>upd('ssn',v)} placeholder="XXX-XX-XXXX" />
+        <Fld label="Phone" value={a.phone} onChange={v=>upd('phone',v)} />
+        <Fld label="Cell" value={a.cell} onChange={v=>upd('cell',v)} />
+        <Fld label="Employer" value={a.employer} onChange={v=>upd('employer',v)} />
+        <Fld label="How Long" value={a.howLong} onChange={v=>upd('howLong',v)} />
+        <Fld label="Position / Title" value={a.title} onChange={v=>upd('title',v)} />
+        <Fld label="Dependents (incl. self)" value={a.dependents} onChange={v=>upd('dependents',v)} />
+      </div>
+      <div style={{marginTop:8,fontWeight:700,fontSize:'.78rem',color:'#2d5a8e'}}>Annual Income</div>
+      <div style={{display:'flex',gap:8,flexWrap:'wrap'}}>
+        <Money label="Salary" value={a.incSalary} onChange={v=>upd('incSalary',v)} />
+        <Money label="Bonuses / Commissions" value={a.incBonus} onChange={v=>upd('incBonus',v)} />
+        <Money label="Dividends / Interest" value={a.incDividendsInt} onChange={v=>upd('incDividendsInt',v)} />
+        <Money label="Net Rental" value={a.incRentalNet} onChange={v=>upd('incRentalNet',v)} />
+        <Money label="Alimony (optional)" value={a.incAlimony} onChange={v=>upd('incAlimony',v)} />
+        <Money label="Other" value={a.incOther} onChange={v=>upd('incOther',v)} />
+      </div>
+      <div style={{marginTop:8,fontWeight:700,fontSize:'.78rem',color:'#2d5a8e'}}>Yes/No Disclosures</div>
+      {[
+        ['discGuarantor',"Co-maker / endorser / guarantor on another's debt?"],
+        ['discDefendant','Defendant in any suit or legal action?'],
+        ['discBankruptcy','Bankruptcy or judgment against you?'],
+        ['discWill','Made a will?'],
+        ['discTrustAssets','Assets in a trust?'],
+      ].map(([f, lbl]) => (
+        <div key={f} style={{display:'flex',alignItems:'center',gap:8,padding:'3px 0',fontSize:'.78rem'}}>
+          <span style={{flex:1}}>{lbl}</span>
+          <label style={{display:'inline-flex',alignItems:'center',gap:3,cursor:'pointer'}}>
+            <input type="radio" name={letter+'-'+f} checked={a[f]==='yes'} onChange={()=>upd(f,'yes')} />Yes
+          </label>
+          <label style={{display:'inline-flex',alignItems:'center',gap:3,cursor:'pointer'}}>
+            <input type="radio" name={letter+'-'+f} checked={a[f]==='no'} onChange={()=>upd(f,'no')} />No
+          </label>
+        </div>
+      ))}
+    </div>
+  );
+
+  const SimpleList = ({ title, field, rowShape, cols }) => (
+    <Sec title={title}>
+      {(data[field] || []).map((r, i) => (
+        <div key={i} style={{display:'flex',gap:8,flexWrap:'wrap',marginBottom:6,alignItems:'flex-end'}}>
+          {cols.map(c => c.money
+            ? <Money key={c.k} label={c.label} value={r[c.k]} onChange={v=>setArr(field, i, c.k, v)} />
+            : <Fld   key={c.k} label={c.label} value={r[c.k]} onChange={v=>setArr(field, i, c.k, v)} placeholder={c.placeholder||''} wide={c.wide} />)}
+          <button onClick={()=>rmRow(field, i)}
+            style={{background:'transparent',border:'none',color:'#991b1b',cursor:'pointer',fontSize:'1.1rem',padding:'0 6px'}}>×</button>
+        </div>
+      ))}
+      <button onClick={()=>addRow(field, { ...rowShape })}
+        style={{background:'transparent',color:'#2d5a8e',border:'1px dashed #2d5a8e',borderRadius:5,padding:'4px 12px',fontSize:'.78rem',fontWeight:600,cursor:'pointer'}}>
+        + Add row
+      </button>
+    </Sec>
+  );
+
+  return (
+    <div style={{minHeight:'100vh',background:'#f4f5f7',padding:'20px 10px',fontFamily:'system-ui'}}>
+      <div style={{maxWidth:980,margin:'0 auto'}}>
+        <div style={{background:'white',borderRadius:10,padding:'18px 22px',marginBottom:14,boxShadow:'0 1px 3px rgba(0,0,0,.06)'}}>
+          <div style={{fontSize:'1.2rem',fontWeight:800,color:'#2d5a8e'}}>Personal Financial Statement</div>
+          <div style={{fontSize:'.82rem',color:'#555',marginTop:4}}>
+            Please fill in each section as completely as you can. Save is automatic as you type. When you're done, click <strong>Submit</strong> at the bottom.
+            {saving && <span style={{marginLeft:10,color:'#2d5a8e',fontSize:'.72rem'}}>Saving…</span>}
+          </div>
+        </div>
+
+        <Sec title="Applicants">
+          {applicantBlock('A', aA, setA)}
+          {applicantBlock('B (Co-Applicant, optional)', aB, setB)}
+        </Sec>
+
+        <SimpleList title="Schedule 1 — Cash on Hand & in Banks" field="pfsCash"
+          rowShape={{institution:'',accountType:'',balance:''}}
+          cols={[{k:'institution',label:'Institution',wide:true},{k:'accountType',label:'Type',placeholder:'Checking / Savings / CD'},{k:'balance',label:'Balance',money:true}]} />
+
+        <SimpleList title="Schedule 2 — Securities Owned" field="pfsSecurities"
+          rowShape={{shares:'',description:'',registeredTo:'',listed:'',marketValue:''}}
+          cols={[{k:'shares',label:'Shares'},{k:'description',label:'Description',wide:true},{k:'registeredTo',label:'Registered To'},{k:'listed',label:'Listed / Unlisted'},{k:'marketValue',label:'Market Value',money:true}]} />
+
+        <SimpleList title="Schedule 3 — Life Insurance" field="pfsLifeInsurance"
+          rowShape={{company:'',insured:'',beneficiary:'',faceValue:'',cashValue:'',loans:''}}
+          cols={[{k:'company',label:'Company'},{k:'insured',label:'Insured'},{k:'beneficiary',label:'Beneficiary'},{k:'faceValue',label:'Face',money:true},{k:'cashValue',label:'Cash Value',money:true},{k:'loans',label:'Loans',money:true}]} />
+
+        <SimpleList title="Schedule 4 — Receivables (Mortgages / Contracts Held)" field="pfsReceivables"
+          rowShape={{debtor:'',description:'',lienPosition:'',maturity:'',repayAmt:'',repayPer:'',marketValue:''}}
+          cols={[{k:'debtor',label:'Debtor'},{k:'description',label:'Property',wide:true},{k:'lienPosition',label:'Lien'},{k:'maturity',label:'Maturity'},{k:'repayAmt',label:'Repay Amt',money:true},{k:'repayPer',label:'Per',placeholder:'month/year'},{k:'marketValue',label:'Market Value',money:true}]} />
+
+        <SimpleList title="Schedule 5 — Real Estate Owned" field="pfsRealEstate"
+          rowShape={{description:'',isPrimary:false,mortgageCompany:'',yearAcquired:'',purchasePrice:'',insuredValue:'',mortgageBalance:'',maturity:'',repayAmt:'',repayPer:'',marketValue:''}}
+          cols={[{k:'description',label:'Property',wide:true},{k:'mortgageCompany',label:'Mortgage Co.'},{k:'yearAcquired',label:'Year'},{k:'purchasePrice',label:'Purchase',money:true},{k:'insuredValue',label:'Insured',money:true},{k:'mortgageBalance',label:'Mortgage Bal.',money:true},{k:'maturity',label:'Maturity'},{k:'repayAmt',label:'Repay',money:true},{k:'repayPer',label:'Per',placeholder:'month/year'},{k:'marketValue',label:'Market Value',money:true}]} />
+
+        <SimpleList title="Schedule 6 — Short Term Notes & Loans Due" field="pfsShortTermNotes"
+          rowShape={{creditor:'',collateral:'',maturity:'',repayAmt:'',repayPer:'',balance:''}}
+          cols={[{k:'creditor',label:'Creditor'},{k:'collateral',label:'Collateral'},{k:'maturity',label:'Maturity'},{k:'repayAmt',label:'Repay Amt',money:true},{k:'repayPer',label:'Per',placeholder:'month/year'},{k:'balance',label:'Balance',money:true}]} />
+
+        <SimpleList title="Schedule 7 — Credit Accounts & Bills Due" field="pfsCreditAccounts"
+          rowShape={{company:'',repayAmt:'',repayPer:'',balance:''}}
+          cols={[{k:'company',label:'Company',wide:true},{k:'repayAmt',label:'Repay Amt',money:true},{k:'repayPer',label:'Per',placeholder:'month'},{k:'balance',label:'Balance',money:true}]} />
+
+        <Sec title="Other Assets & Liabilities">
+          <div style={{display:'flex',gap:12,flexWrap:'wrap'}}>
+            <div style={{flex:'1 1 280px',minWidth:260,padding:10,background:'#f0fdf4',border:'1px solid #bbf7d0',borderRadius:8}}>
+              <div style={{fontWeight:700,color:'#15803d',marginBottom:6,fontSize:'.78rem'}}>Other Assets</div>
+              <Money label="Profit Sharing" value={data.assetProfitSharing} onChange={v=>bump({assetProfitSharing:v})} />
+              <Money label="Pension / IRA" value={data.assetPensionIRA} onChange={v=>bump({assetPensionIRA:v})} />
+              <Money label="Automobiles" value={data.assetAutos} onChange={v=>bump({assetAutos:v})} />
+              <Money label="Personal Property" value={data.assetPersonalProperty} onChange={v=>bump({assetPersonalProperty:v})} />
+              <div style={{display:'flex',gap:6,marginTop:6}}>
+                <Fld label="Other Asset 1" value={data.assetOther1Desc} onChange={v=>bump({assetOther1Desc:v})} />
+                <Money label="Amount" value={data.assetOther1Amt} onChange={v=>bump({assetOther1Amt:v})} />
+              </div>
+              <div style={{display:'flex',gap:6,marginTop:6}}>
+                <Fld label="Other Asset 2" value={data.assetOther2Desc} onChange={v=>bump({assetOther2Desc:v})} />
+                <Money label="Amount" value={data.assetOther2Amt} onChange={v=>bump({assetOther2Amt:v})} />
+              </div>
+            </div>
+            <div style={{flex:'1 1 280px',minWidth:260,padding:10,background:'#fef2f2',border:'1px solid #fecaca',borderRadius:8}}>
+              <div style={{fontWeight:700,color:'#991b1b',marginBottom:6,fontSize:'.78rem'}}>Other Liabilities</div>
+              <Money label="Taxes" value={data.liabTaxes} onChange={v=>bump({liabTaxes:v})} />
+              <div style={{display:'flex',gap:6,marginTop:6}}>
+                <Fld label="Other Liab 1" value={data.liabOther1Desc} onChange={v=>bump({liabOther1Desc:v})} />
+                <Money label="Amount" value={data.liabOther1Amt} onChange={v=>bump({liabOther1Amt:v})} />
+              </div>
+              <div style={{display:'flex',gap:6,marginTop:6}}>
+                <Fld label="Other Liab 2" value={data.liabOther2Desc} onChange={v=>bump({liabOther2Desc:v})} />
+                <Money label="Amount" value={data.liabOther2Amt} onChange={v=>bump({liabOther2Amt:v})} />
+              </div>
+            </div>
+          </div>
+        </Sec>
+
+        <div style={{display:'flex',justifyContent:'flex-end',gap:10,marginTop:16,marginBottom:40}}>
+          <button onClick={() => saveDraft(data)} disabled={saving}
+            style={{background:'white',color:'#2d5a8e',border:'1px solid #2d5a8e',borderRadius:6,padding:'10px 18px',fontWeight:700,fontSize:'.9rem',cursor:'pointer'}}>
+            Save draft
+          </button>
+          <button onClick={submitForm} disabled={submitting}
+            style={{background:'#2d5a8e',color:'white',border:'none',borderRadius:6,padding:'10px 22px',fontWeight:800,fontSize:'.95rem',cursor:'pointer',opacity:submitting?.6:1}}>
+            {submitting ? 'Submitting…' : 'Submit PFS to lender'}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function CustomerBalanceSheetForm({shareId}) {
   const [stage,setStage]=React.useState('pin');
   const [pin,setPin]=React.useState(''); const [pinErr,setPinErr]=React.useState('');
@@ -9577,7 +9885,7 @@ export default function BalanceSheet() {
   const _bsId   = _params.get('bs');
   const _budId  = _params.get('budget');
   if (_inspId) return <CustomerInspectForm shareId={_inspId} />;
-  if (_bsId)   return <CustomerBalanceSheetForm shareId={_bsId} />;
+  if (_bsId)   return <BalanceSheetShareRouter shareId={_bsId} />;
   if (_budId)  return <CustomerBudgetForm shareId={_budId} />;
   const [session, setSession] = useState(currentSession);
   const [profile, setProfile] = useState(null);
@@ -16813,8 +17121,14 @@ ${anyDepr ? '<div class="foot">Net = stated Value × (1 − lender Depreciation 
               </div>
             )}
 
-            <div style={{padding:'10px 14px',background:'#f0f6ff',border:'1px solid #c8dcef',borderRadius:8,fontSize:'.78rem',color:'#2d5a8e',lineHeight:1.5,marginTop:14}}>
-              Click <strong>Save</strong> in the header to file this PFS, or <strong>🖨 Print PFS</strong> below to produce the Glacier-style form with linked business summaries attached.
+            <div style={{padding:'10px 14px',background:'#f0f6ff',border:'1px solid #c8dcef',borderRadius:8,fontSize:'.78rem',color:'#2d5a8e',lineHeight:1.5,marginTop:14,display:'flex',alignItems:'center',justifyContent:'space-between',gap:10,flexWrap:'wrap'}}>
+              <span>
+                Click <strong>Save</strong> in the header to file this PFS, or <strong>🖨 Print PFS</strong> below to produce the Glacier-style form with linked business summaries attached.
+              </span>
+              <button onClick={()=>generateBSShare(false)}
+                style={{background:'#2d5a8e',color:'white',border:'none',borderRadius:6,padding:'7px 14px',fontSize:'.78rem',fontWeight:700,cursor:'pointer',fontFamily:'inherit',whiteSpace:'nowrap'}}>
+                🔗 Share with Customer
+              </button>
             </div>
           </div>
         );
