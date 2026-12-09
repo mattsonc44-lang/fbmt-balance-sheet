@@ -2272,7 +2272,7 @@ function BudgetView({
             </div>
           </div>
           <div style={{fontSize:11,color:'#92400e',padding:'2px 10px 0',fontStyle:'italic'}}>
-            {fmt(budgetOperatingExpensesBase)} op × {budgetInterestUsage}% usage × {budgetInterestRate}% rate (debt service excluded)
+            ({fmt(budgetOperatingExpensesBase)} op + {fmt(budgetTotalDebtService)} debt svc) × {budgetInterestUsage}% usage × {budgetInterestRate}% rate
           </div>
           <div className="budget-subtotal">
             <span>Total Interest</span>
@@ -11497,6 +11497,7 @@ Question: ${q}`,
         // page out of the same PDF if one is present. The extractor
         // returns null fields when no budget section exists, so we only
         // apply the result when it actually found something.
+        console.log('[budget-import] starting second-pass budget extraction…');
         try {
           const budgResp = await fetch('/.netlify/functions/analyze', {
             method: 'POST',
@@ -11521,17 +11522,34 @@ If no budget page exists, return {"budgetCrops":[],"budgetLivestock":[],"budgetM
               ]}],
             }),
           });
+          console.log('[budget-import] analyze response status =', budgResp.status);
+          if (!budgResp.ok) {
+            const errTxt = await budgResp.text().catch(()=>'(no body)');
+            console.warn('[budget-import] non-OK response:', errTxt.slice(0, 500));
+          }
           if (budgResp.ok) {
             const bJson = await budgResp.json();
-            const bText = (bJson.content||[]).filter(x=>x.type==='text').map(x=>x.text).join('').replace(/```json|```/g,'').trim();
+            const bText = (bJson.content||[]).filter(x=>x.type==='text').map(x=>x.text).join('');
+            console.log('[budget-import] raw AI text (first 400 chars):', bText.slice(0, 400));
+            // Strip ```json fences AND find first {…} block in case the
+            // model added preamble. This is more forgiving than a strict
+            // JSON.parse on the whole string.
+            const cleaned = bText.replace(/```json|```/g, '').trim();
+            const firstBrace = cleaned.indexOf('{');
+            const lastBrace  = cleaned.lastIndexOf('}');
             let bParsed = null;
-            try { bParsed = JSON.parse(bText); } catch {}
+            if (firstBrace >= 0 && lastBrace > firstBrace) {
+              try { bParsed = JSON.parse(cleaned.slice(firstBrace, lastBrace + 1)); }
+              catch (e) { console.warn('[budget-import] JSON.parse failed:', e.message); }
+            }
+            console.log('[budget-import] parsed object:', bParsed);
             const hasBudget = bParsed && (
               (Array.isArray(bParsed.budgetCrops) && bParsed.budgetCrops.length) ||
               (Array.isArray(bParsed.budgetLivestock) && bParsed.budgetLivestock.length) ||
               (Array.isArray(bParsed.budgetMisc) && bParsed.budgetMisc.length) ||
               (Array.isArray(bParsed.budgetExpenses) && bParsed.budgetExpenses.length)
             );
+            console.log('[budget-import] hasBudget =', hasBudget);
             if (hasBudget) {
               // applyImport() reads from a SEPARATE importBudget state —
               // writing to importData here would never land. Set the
@@ -12492,7 +12510,8 @@ If no budget page exists, return {"budgetCrops":[],"budgetLivestock":[],"budgetM
   const budgetInterestUsage = (data.budgetInterestUsage === '' || data.budgetInterestUsage == null)
     ? 50
     : n(data.budgetInterestUsage);
-  const budgetInterestExpense = budgetOperatingExpensesBase * (budgetInterestUsage / 100) * (budgetInterestRate / 100);
+  // Interest expense is computed further below — after debt service is
+  // known — because the base is (operating expenses + debt service).
   // Operating expenses now exclude the derived interest line — interest is a
   // separate top-level expense category that still flows into Total Expenses
   // and Borrower Margin, but doesn't inflate the operating total used for
@@ -12521,6 +12540,12 @@ If no budget page exists, return {"budgetCrops":[],"budgetLivestock":[],"budgetM
   const budgetTotalDebtService = budgetTermDebtTotal + budgetREDebtTotal + budgetProposedDebtTotal;
   const budgetCorpDebtTotal = [...debtServiceTermsCorp,...debtServiceRECorp].reduce((s,r)=>s+n(r.annualPmt),0);
   const budgetPersonalDebtTotal = budgetTotalDebtService;
+  // Interest base = operating expenses + total debt service. Models the
+  // client borrowing on the full year's cash outlay (op cash needs plus
+  // the term-debt payments) rather than just operating expenses.
+  const budgetInterestExpense = (budgetOperatingExpensesBase + budgetTotalDebtService)
+                                * (budgetInterestUsage / 100)
+                                * (budgetInterestRate / 100);
   const budgetTotalExpenses = budgetOperatingExpenses + budgetInterestExpense + budgetTotalDebtService;
   const budgetNetIncome = budgetTotalIncome - budgetTotalExpenses;
   const budgetNetIncomeInsured = budgetTotalIncomeInsured - budgetTotalExpenses;
@@ -15153,10 +15178,11 @@ ${extraPages}
       const bOpBase = (d.budgetExpenses||[]).filter(r=>!r.prepaid).reduce((s,r)=>s+nn(r.amount),0);
       const rate   = (d.budgetInterestRate === '' || d.budgetInterestRate == null) ? 0 : nn(d.budgetInterestRate);
       const usage  = (d.budgetInterestUsage === '' || d.budgetInterestUsage == null) ? 0 : nn(d.budgetInterestUsage);
-      const bInt   = bOpBase * (usage/100) * (rate/100);
-      const bOp    = bOpBase + bInt;
       const bDebtSvc = [...termPersonal,...rePersonal,...termCorp,...reCorp,...(d.budgetProposedDebt||[]).filter(r=>r.description&&nn(r.annualPmt)>0)]
                       .reduce((s,r)=>s+nn(r.annualPmt),0);
+      // Interest base = op expenses + debt service (matches on-screen math).
+      const bInt   = (bOpBase + bDebtSvc) * (usage/100) * (rate/100);
+      const bOp    = bOpBase + bInt;
       const corpPdTotal = corpPersonalDebtRows.reduce((s,r)=>s+nn(r.annualPmt),0);
       const bExp   = bOp + bDebtSvc + corpPdTotal;
       const bNet   = bInc - bExp;
@@ -15205,7 +15231,7 @@ ${extraPages}
           +(prepaidTotal2>0?"<div style='font-size:7pt;color:#15803d;font-style:italic;padding:2pt 0'>Pre-paid excluded: $"+Math.round(prepaidTotal2).toLocaleString()+"</div>":'')
           :'')
         +(bInt > 0
-          ? "<div class='sec'>Projected Interest</div><table><tr><td>Op "+Math.round(bOpBase).toLocaleString()+" &times; "+usage+"% usage &times; "+rate+"% rate</td><td class='r'>$"+Math.round(bInt).toLocaleString()+"</td></tr></table>"
+          ? "<div class='sec'>Projected Interest</div><table><tr><td>(Op "+Math.round(bOpBase).toLocaleString()+" + Debt Svc "+Math.round(bDebtSvc).toLocaleString()+") &times; "+usage+"% usage &times; "+rate+"% rate</td><td class='r'>$"+Math.round(bInt).toLocaleString()+"</td></tr></table>"
             +"<div class='subtot'><span>Operating + Interest</span><span>$"+Math.round(bOp).toLocaleString()+"</span></div>"
           : '')
         +(debtPersonalRows2?"<div class='sec'>Term Debt</div><table>"+debtPersonalRows2+"</table>":'')
