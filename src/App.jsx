@@ -1462,7 +1462,7 @@ function LinkedBusinessStep({ data, setData }) {
         method: 'POST',
         headers: { 'Content-Type':'application/json', 'x-fbmt-secret': window.FBMT_FUNCTION_SECRET||'' },
         body: JSON.stringify({
-          model: 'claude-sonnet-4-5',
+          model: 'claude-sonnet-5-5',
           max_tokens: 2000,
           system: 'You extract balance sheet data from PDFs. Return ONLY valid JSON with these keys: businessName (string), asOfDate (YYYY-MM-DD), totalAssets, totalCurrentAssets, cash, receivables, inventory, totalFixedAssets, totalLiabilities, totalCurrentLiab, accountsPayable, lineOfCredit, termDebt, totalEquity, ytdNetIncome, retainedEarnings, ownerDraws, notes (array of {account, amount, note} for anything unusual). Use positive numbers for assets and liabilities, negative for draws/losses. Omit fields you cannot determine.',
           messages: [{ role:'user', content: [
@@ -1482,7 +1482,7 @@ function LinkedBusinessStep({ data, setData }) {
         method: 'POST',
         headers: { 'Content-Type':'application/json', 'x-fbmt-secret': window.FBMT_FUNCTION_SECRET||'' },
         body: JSON.stringify({
-          model: 'claude-sonnet-4-5',
+          model: 'claude-sonnet-5-5',
           max_tokens: 1500,
           system: 'You are a senior commercial credit officer. Given a business balance sheet, produce a concise lender summary with these sections (markdown headers, no preamble): ### Headline, ### Liquidity, ### Leverage, ### Profitability, ### Points to walk through. Cite specific numbers. Call out anything unusual (negative cash, aging, draws exceeding income, concentration, intangibles). Keep under 400 words.',
           messages: [{ role:'user', content: [
@@ -1562,7 +1562,7 @@ function LinkedBusinessStep({ data, setData }) {
         method: 'POST',
         headers: { 'Content-Type':'application/json', 'x-fbmt-secret': window.FBMT_FUNCTION_SECRET||'' },
         body: JSON.stringify({
-          model: 'claude-sonnet-4-5',
+          model: 'claude-sonnet-5-5',
           max_tokens: 2000,
           system: 'You extract profit-and-loss data from PDFs. Return ONLY valid JSON with these keys: businessName (string), periodLabel (e.g. "Jan-Dec 2025"), totalRevenue, totalCOGS, grossProfit, totalOpEx, operatingIncome, interestExpense, depreciation, otherIncome, otherExpense, netIncome, ebitda, notes (array of {account, amount, note} for unusual or oversized lines). Use positive numbers for revenue/income, positive for expenses (expense totals are subtracted downstream). Omit fields you cannot determine.',
           messages: [{ role:'user', content: [
@@ -1582,7 +1582,7 @@ function LinkedBusinessStep({ data, setData }) {
         method: 'POST',
         headers: { 'Content-Type':'application/json', 'x-fbmt-secret': window.FBMT_FUNCTION_SECRET||'' },
         body: JSON.stringify({
-          model: 'claude-sonnet-4-5',
+          model: 'claude-sonnet-5-5',
           max_tokens: 1200,
           system: 'You are a senior commercial credit officer. Given a profit & loss statement, produce a concise lender summary with these sections (markdown headers, no preamble): ### Revenue, ### Margins, ### Expense mix, ### Bottom line, ### Points to walk through. Cite specific numbers. Keep under 350 words.',
           messages: [{ role:'user', content: [
@@ -1623,7 +1623,7 @@ function LinkedBusinessStep({ data, setData }) {
         method: 'POST',
         headers: { 'Content-Type':'application/json', 'x-fbmt-secret': window.FBMT_FUNCTION_SECRET||'' },
         body: JSON.stringify({
-          model: 'claude-sonnet-4-5',
+          model: 'claude-sonnet-5-5',
           max_tokens: 1500,
           system: 'You are a senior commercial credit officer. Given a business balance sheet, produce a concise lender summary with these sections (markdown headers, no preamble): ### Headline, ### Liquidity, ### Leverage, ### Profitability, ### Points to walk through. Cite specific numbers. Keep under 400 words.',
           messages: [{ role:'user', content: [
@@ -7265,7 +7265,7 @@ Rules:
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-fbmt-secret': window.FBMT_FUNCTION_SECRET || '' },
         body: JSON.stringify({
-          model: 'claude-sonnet-4-5',
+          model: 'claude-sonnet-5-5',
           max_tokens: 1200,
           system: 'You are a senior agricultural credit officer at First Bank of Montana preparing another lender for a client meeting. Write concise, practical prep briefs that surface what matters. Cite specific numbers. Use markdown headings exactly as instructed.',
           messages: [{ role: 'user', content: prompt }],
@@ -7412,7 +7412,7 @@ Rules: Cite dollar amounts and ratios. Reference year-over-year changes only if 
           'x-fbmt-secret': window.FBMT_FUNCTION_SECRET || '',
         },
         body: JSON.stringify({
-          model: 'claude-sonnet-4-5',
+          model: 'claude-sonnet-5-5',
           max_tokens: 1500,
           system: 'You are a senior agricultural credit officer at First Bank of Montana. Write professional, concise credit memos suitable for a loan file. Cite specific numbers and ratios from the data. Flag anything that looks off. Use markdown headings exactly as instructed.',
           messages: [{ role: 'user', content: prompt }],
@@ -8106,7 +8106,7 @@ Rules:
                         method: 'POST',
                         headers: { 'Content-Type':'application/json', 'x-fbmt-secret': window.FBMT_FUNCTION_SECRET || '' },
                         body: JSON.stringify({
-                          model: 'claude-haiku-4-5',
+                          model: 'claude-haiku-5-5',
                           max_tokens: 2500,
                           system: 'You are a precise, numerate agricultural credit analyst. You write for an internal loan committee audience and prioritize accuracy and candor over selling the deal.',
                           messages: [{
@@ -10476,7 +10476,7 @@ ${items.map((r,k) => `${r._i}. ${r.year} ${r.make} ${r.size||''} ${r.condition?'
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'x-fbmt-secret': window.FBMT_FUNCTION_SECRET || '' },
           body: JSON.stringify({
-            model: 'claude-haiku-4-5',
+            model: 'claude-haiku-5-5',
             max_tokens: 2500,
             max_searches: batch.length + 2,
             system: 'You are a conservative, numerate agricultural equipment appraiser. Use the web_search tool to pull real recent-sale comps before answering. Cite the source in your note. Return STRICT JSON as your final response block.',
@@ -10531,7 +10531,7 @@ ${items.map((r,k) => `${r._i}. ${r.year} ${r.make} ${r.size||''} ${r.condition?'
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-fbmt-secret': window.FBMT_FUNCTION_SECRET || '' },
         body: JSON.stringify({
-          model: 'claude-haiku-4-5',
+          model: 'claude-haiku-5-5',
           max_tokens: 4000,
           max_searches: Math.max(10, items.length + 2),
           system: 'You are a conservative, numerate agricultural equipment appraiser. Use the web_search tool to pull real recent-sale comps before answering. Cite the source in your note. Return STRICT JSON as your final response block.',
@@ -10546,7 +10546,7 @@ ${items.map((r,k) => `${r._i}. ${r.year} ${r.make} ${r.size||''} ${r.condition?'
             method: 'POST',
             headers: { 'Content-Type': 'application/json', 'x-fbmt-secret': window.FBMT_FUNCTION_SECRET || '' },
             body: JSON.stringify({
-              model: 'claude-haiku-4-5',
+              model: 'claude-haiku-5-5',
               max_tokens: 2000,
               system: 'You are a conservative agricultural equipment appraiser. Estimate from training data (no live web). Return STRICT JSON.',
               messages: [{ role:'user', content: prompt + '\n\n(No web search available — estimate from your training data.)' }],
@@ -10681,7 +10681,7 @@ ${items.map((r,k) => describe(r,k)).join('\n')}`;
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-fbmt-secret': window.FBMT_FUNCTION_SECRET || '' },
         body: JSON.stringify({
-          model: 'claude-haiku-4-5',
+          model: 'claude-haiku-5-5',
           max_tokens: 4000,
           max_searches: Math.max(10, items.length + 2),
           system: 'You are a conservative, numerate vehicle appraiser. Use the web_search tool to pull real recent comps before answering. Cite the source in your note. Return STRICT JSON as your final response block.',
@@ -10696,7 +10696,7 @@ ${items.map((r,k) => describe(r,k)).join('\n')}`;
             method: 'POST',
             headers: { 'Content-Type': 'application/json', 'x-fbmt-secret': window.FBMT_FUNCTION_SECRET || '' },
             body: JSON.stringify({
-              model: 'claude-haiku-4-5',
+              model: 'claude-haiku-5-5',
               max_tokens: 2000,
               system: 'You are a conservative vehicle appraiser. Estimate from training data (no live web). Return STRICT JSON.',
               messages: [{ role:'user', content: prompt + '\n\n(No web search available — estimate from your training data.)' }],
@@ -10842,7 +10842,7 @@ ${items.map((r,k) => describe(r,k)).join('\n')}`;
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-fbmt-secret': window.FBMT_FUNCTION_SECRET || '' },
         body: JSON.stringify({
-          model: 'claude-sonnet-4-5',
+          model: 'claude-sonnet-5-5',
           max_tokens: 1500,
           system: `You are a query engine for an agricultural loan book. Given a JSON summary of clients and a question in plain English, return ONLY strict JSON matching:
 {"matches": [{"client": "Client Name", "reason": "one-line reason with specific numbers from the data"}], "note": "optional short caveat"}
@@ -11801,19 +11801,22 @@ Question: ${q}`,
         if (merged.asOfDate) setImportDate(merged.asOfDate);
         setImportError("");
 
-        // Second pass — try to pull a budget / cash-flow / projection
-        // page out of the same PDF if one is present. The extractor
-        // returns null fields when no budget section exists, so we only
-        // apply the result when it actually found something.
+        // Second pass — try to pull a budget / cash-flow page out of the
+        // same PDF if one is present. Uses the SAME Extract-pdf endpoint
+        // as the balance sheet (so it works on every deployment that
+        // has the ag import working) with a mode flag the function can
+        // branch on. Falls back silently if the endpoint doesn't accept
+        // the flag — PDF budget import is best-effort.
         console.log('[budget-import] starting second-pass budget extraction…');
         try {
-          const budgResp = await fetch('/.netlify/functions/analyze', {
+          const budgResp = await fetch('/.netlify/functions/Extract-pdf', {
             method: 'POST',
             headers: { 'Content-Type':'application/json', 'x-fbmt-secret': window.FBMT_FUNCTION_SECRET || '' },
             body: JSON.stringify({
-              model: 'claude-sonnet-4-5',
-              max_tokens: 3000,
-              system: `You extract the ANNUAL BUDGET / CASH FLOW PROJECTION page from a bank's lender-package PDF. Return ONLY valid JSON (no prose) with these keys:
+              base64,
+              mediaType: 'application/pdf',
+              mode: 'budget',
+              prompt: `Extract the ANNUAL BUDGET / CASH FLOW PROJECTION page from this bank's lender-package PDF. Return ONLY valid JSON (no prose) with these keys:
 {
   "budgetCrops": [{"crop":"","acres":"","yieldPerAcre":"","unit":"bu","price":"","share":"100","contracted":false}],
   "budgetLivestock": [{"type":"","head":"","lbs":"","price":""}],
@@ -11824,41 +11827,38 @@ Question: ${q}`,
   "budgetInterestUsage": ""
 }
 If no budget page exists, return {"budgetCrops":[],"budgetLivestock":[],"budgetMisc":[],"budgetExpenses":[]}. Skip Debt Service rows — they come from the balance-sheet Intermediate Debt section automatically. Keep expense descriptions exactly as typed on the page.`,
-              messages: [{ role:'user', content: [
-                { type:'document', source:{ type:'base64', media_type:'application/pdf', data: base64 } },
-                { type:'text', text:'Extract the budget / cash flow section as JSON.' },
-              ]}],
             }),
           });
-          console.log('[budget-import] analyze response status =', budgResp.status);
+          console.log('[budget-import] Extract-pdf response status =', budgResp.status);
           if (!budgResp.ok) {
             const errTxt = await budgResp.text().catch(()=>'(no body)');
             console.warn('[budget-import] non-OK response:', errTxt.slice(0, 500));
+            console.warn('[budget-import] PDF budget extraction unavailable on this deployment — Excel import still works.');
+            return;
           }
-          if (budgResp.ok) {
-            const bJson = await budgResp.json();
-            const bText = (bJson.content||[]).filter(x=>x.type==='text').map(x=>x.text).join('');
-            console.log('[budget-import] raw AI text (first 400 chars):', bText.slice(0, 400));
-            // Strip ```json fences AND find first {…} block in case the
-            // model added preamble. This is more forgiving than a strict
-            // JSON.parse on the whole string.
-            const cleaned = bText.replace(/```json|```/g, '').trim();
-            const firstBrace = cleaned.indexOf('{');
-            const lastBrace  = cleaned.lastIndexOf('}');
-            let bParsed = null;
-            if (firstBrace >= 0 && lastBrace > firstBrace) {
-              try { bParsed = JSON.parse(cleaned.slice(firstBrace, lastBrace + 1)); }
-              catch (e) { console.warn('[budget-import] JSON.parse failed:', e.message); }
-            }
-            console.log('[budget-import] parsed object:', bParsed);
-            const hasBudget = bParsed && (
-              (Array.isArray(bParsed.budgetCrops) && bParsed.budgetCrops.length) ||
-              (Array.isArray(bParsed.budgetLivestock) && bParsed.budgetLivestock.length) ||
-              (Array.isArray(bParsed.budgetMisc) && bParsed.budgetMisc.length) ||
-              (Array.isArray(bParsed.budgetExpenses) && bParsed.budgetExpenses.length)
-            );
-            console.log('[budget-import] hasBudget =', hasBudget);
-            if (hasBudget) {
+          const bJson = await budgResp.json();
+          // Extract-pdf returns { content: [{type:'text', text:'...'}] } (same
+          // shape as analyze). Pull the text, strip fences, find the first
+          // JSON block so model preambles don't break the parse.
+          const bText = (bJson.content||[]).filter(x=>x.type==='text').map(x=>x.text).join('');
+          console.log('[budget-import] raw AI text (first 400 chars):', bText.slice(0, 400));
+          const cleaned = bText.replace(/```json|```/g, '').trim();
+          const firstBrace = cleaned.indexOf('{');
+          const lastBrace  = cleaned.lastIndexOf('}');
+          let bParsed = null;
+          if (firstBrace >= 0 && lastBrace > firstBrace) {
+            try { bParsed = JSON.parse(cleaned.slice(firstBrace, lastBrace + 1)); }
+            catch (e) { console.warn('[budget-import] JSON.parse failed:', e.message); }
+          }
+          console.log('[budget-import] parsed object:', bParsed);
+          const hasBudget = bParsed && (
+            (Array.isArray(bParsed.budgetCrops) && bParsed.budgetCrops.length) ||
+            (Array.isArray(bParsed.budgetLivestock) && bParsed.budgetLivestock.length) ||
+            (Array.isArray(bParsed.budgetMisc) && bParsed.budgetMisc.length) ||
+            (Array.isArray(bParsed.budgetExpenses) && bParsed.budgetExpenses.length)
+          );
+          console.log('[budget-import] hasBudget =', hasBudget);
+          if (hasBudget) {
               // applyImport() reads from a SEPARATE importBudget state —
               // writing to importData here would never land. Set the
               // dedicated budget state + the include flag so the preview
@@ -11874,7 +11874,6 @@ If no budget page exists, return {"budgetCrops":[],"budgetLivestock":[],"budgetM
                 budgetIncluded:      true,
               });
               setImportBudgetInclude(true);
-            }
           }
         } catch (e) {
           // Budget extraction is best-effort; failure doesn't block the
@@ -13193,7 +13192,7 @@ If no budget page exists, return {"budgetCrops":[],"budgetLivestock":[],"budgetM
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-fbmt-secret': window.FBMT_FUNCTION_SECRET || '' },
         body: JSON.stringify({
-          model: 'claude-haiku-4-5',
+          model: 'claude-haiku-5-5',
           max_tokens: 1500,
           system: ctx.system + '\n\nWhen answering follow-up questions, name the specific row, line item, or dollar figure from the briefing that supports your answer. Keep it concise.',
           messages: reqMessages,
@@ -13470,7 +13469,7 @@ If no budget page exists, return {"budgetCrops":[],"budgetLivestock":[],"budgetM
     // hit Netlify's inactivity-timeout ceiling. Text appears progressively as the
     // model generates it, so we can safely run at full verbosity.
     const requestBody = {
-      model: "claude-haiku-4-5",
+      model: "claude-haiku-5-5",
       max_tokens: 6000,
       system:
 `You are an agricultural loan officer analyst at First Bank of Montana writing a briefing for another lender.
@@ -13705,7 +13704,7 @@ Rules:
 - Use plain Markdown (section headers, bullets). No tables.`;
 
     const requestBody = {
-      model: 'claude-haiku-4-5',
+      model: 'claude-haiku-5-5',
       max_tokens: 2500,
       system: 'You are a precise, numerate agricultural credit analyst. You write for an internal loan committee audience and prioritize accuracy and candor over selling the deal.',
       messages: [{ role:'user', content: prompt }],
@@ -15767,7 +15766,7 @@ ${extraPages}
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-fbmt-secret': window.FBMT_FUNCTION_SECRET || '' },
       body: JSON.stringify({
-        model: 'claude-haiku-4-5',
+        model: 'claude-haiku-5-5',
         max_tokens: 4000,
         system: 'You extract structured equipment lists from PDFs. Return strict JSON only, no commentary.',
         messages: [{
