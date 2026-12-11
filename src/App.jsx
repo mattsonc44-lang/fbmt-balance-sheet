@@ -12569,10 +12569,22 @@ If no budget page exists, return {"budgetCrops":[],"budgetLivestock":[],"budgetM
     if (importBudget && importBudgetInclude) {
       Object.assign(d, importBudget);
     }
+    console.log('[apply-import] merged d.budgetCrops =', d.budgetCrops);
+    console.log('[apply-import] merged d.budgetLivestock =', d.budgetLivestock);
+    console.log('[apply-import] merged d.budgetExpenses =', d.budgetExpenses);
+    console.log('[apply-import] importBudget was =', importBudget, 'include flag =', importBudgetInclude);
+    // Jump to the Budget tab if budget data came through, so the lender
+    // can confirm it populated without hunting for it.
+    const hasBudget = importBudget && importBudgetInclude && (
+      (importBudget.budgetCrops||[]).length > 0 ||
+      (importBudget.budgetLivestock||[]).length > 0 ||
+      (importBudget.budgetExpenses||[]).length > 0
+    );
     setData(d);
     setOriginalKey(null);         // fresh import — never associated with a prior sheet
     setStep(0);
     setScreen("wizard");
+    if (hasBudget) setActiveTab('budget');
     setShowImport(false);
     setImportData(null);
     setImportBudget(null);
