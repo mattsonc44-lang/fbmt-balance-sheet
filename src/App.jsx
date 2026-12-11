@@ -11774,12 +11774,26 @@ Question: ${q}`,
         const result = await response.json();
         if (result.error) throw new Error(result.error);
 
-        // 3. Extract JSON from Claude's response
+        // 3. Extract JSON from Claude's response. Be tolerant of preambles
+        // and truncation: strip any markdown fences, find the first `{`
+        // and the last `}`, and parse that slice. If that still fails,
+        // bail with a useful error that shows the raw text so we can
+        // tell whether the model is hallucinating or truncating.
         const text = result.content?.find(b=>b.type==="text")?.text || "";
-        const clean = text.replace(/```json|```/g,"").trim();
-        let parsed;
-        try { parsed = JSON.parse(clean); }
-        catch { throw new Error("Extracted data wasn't valid JSON. The PDF may not be a balance sheet, or the extraction hit its size limit."); }
+        console.log('[pdf-extract] raw AI text (first 400 chars):', text.slice(0, 400));
+        const clean = text.replace(/```json|```/g, "").trim();
+        const firstBrace = clean.indexOf('{');
+        const lastBrace  = clean.lastIndexOf('}');
+        let parsed = null;
+        if (firstBrace >= 0 && lastBrace > firstBrace) {
+          try { parsed = JSON.parse(clean.slice(firstBrace, lastBrace + 1)); }
+          catch (e) {
+            console.error('[pdf-extract] JSON.parse failed:', e.message, 'on slice:', clean.slice(firstBrace, Math.min(lastBrace + 1, firstBrace + 800)));
+          }
+        }
+        if (!parsed) {
+          throw new Error("Extracted data wasn't valid JSON. The PDF may not be a balance sheet, or the AI hit its output size limit. Check the DevTools console for the raw text.");
+        }
 
         // 4. Merge with emptyData so every required field exists
         const base = emptyData();
