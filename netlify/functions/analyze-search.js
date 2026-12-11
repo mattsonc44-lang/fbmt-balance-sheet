@@ -9,7 +9,7 @@
 //
 // ESM (repo package.json has "type": "module").
 
-const DEFAULT_MODEL = 'claude-haiku-4-5';
+const DEFAULT_MODEL = 'claude-haiku-5-5';
 
 export const handler = async (event) => {
   const cors = {

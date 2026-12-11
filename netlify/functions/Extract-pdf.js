@@ -6,7 +6,7 @@
 // Haiku is ~3-5x faster than Sonnet for structured extraction and still very
 // accurate on tabular balance-sheet data. Sonnet was blowing Netlify's function
 // timeout (10s free / 26s Pro) on multi-page PDFs.
-const DEFAULT_MODEL = 'claude-haiku-4-5';
+const DEFAULT_MODEL = 'claude-haiku-5-5';
 
 const EXTRACTION_PROMPT = `You are a financial data extractor for First Bank of Montana (FBMT).
 This PDF is an agricultural balance sheet or loan package. Extract ALL financial data into a JSON object matching the exact structure below.
@@ -106,10 +106,14 @@ export const handler = async (event) => {
     return { statusCode: 400, headers, body: JSON.stringify({ error: 'Invalid JSON body' }) };
   }
 
-  const { base64, mediaType, model } = payload;
+  const { base64, mediaType, model, prompt } = payload;
   if (!base64) {
     return { statusCode: 400, headers, body: JSON.stringify({ error: 'Missing "base64" field' }) };
   }
+
+  // Caller can pass a custom `prompt` (e.g. the budget extractor) to
+  // override the default balance-sheet extraction prompt.
+  const extractionPrompt = (typeof prompt === 'string' && prompt.trim()) ? prompt : EXTRACTION_PROMPT;
 
   const requestBody = {
     model: model || DEFAULT_MODEL,
@@ -125,7 +129,7 @@ export const handler = async (event) => {
             data: base64,
           },
         },
-        { type: 'text', text: EXTRACTION_PROMPT },
+        { type: 'text', text: extractionPrompt },
       ],
     }],
   };
