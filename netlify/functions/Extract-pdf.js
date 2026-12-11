@@ -117,7 +117,11 @@ export const handler = async (event) => {
 
   const requestBody = {
     model: model || DEFAULT_MODEL,
-    max_tokens: 4000,
+    // Lender-package PDFs with lots of machinery and debt rows can
+    // exceed 4000 tokens in output, which silently truncates the JSON
+    // and leaves the browser parser bailing on malformed data. Lifted
+    // to 8000 to give enough headroom for the largest ag sheets.
+    max_tokens: 8000,
     messages: [{
       role: 'user',
       content: [
