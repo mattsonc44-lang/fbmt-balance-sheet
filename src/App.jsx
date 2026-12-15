@@ -14914,6 +14914,10 @@ ${blank(d.intermediatDebt.filter(r=>r.creditor),4).map(r=>`<div class="trow"><sp
 ${blank(d.reCurrent.filter(r=>r.creditor),2).map(r=>`<div class="row"><span>${r.creditor||""}</span><span>${pFmt(r.annualPmt)}</span></div>`).join("")}
 ${(d.reDebt||[]).filter(r=>r.lienHolder||r.annualPmt||r.principal).map(r=>`<div class="row"><span>${r.lienHolder||""}</span><span>${pFmt(r.annualPmt)}</span></div>`).join("")}
 <div class="row"><span>Income Taxes Due:</span><span>${pFmt(d.taxesDue)}</span></div>
+${(d.otherCurrentLiab||[]).filter(r=>r.description||n(r.amount)>0).length > 0 ? `
+  <div class="sec">Other Current Liabilities:</div>
+  ${(d.otherCurrentLiab||[]).filter(r=>r.description||n(r.amount)>0).map(r=>`<div class="row"><span>${r.description||""}</span><span>${pFmt(r.amount)}</span></div>`).join("")}
+` : ""}
 <div class="subtot"><span>TOTAL CURRENT LIABILITIES:</span><span>${pFmt(totalCurrentLiab)||"$0"}</span></div>
 <div class="sec">RE Mortgages (long-term):</div>
 ${blank(d.reMortgages.filter(r=>r.lienHolder),3).map(r=>`<div class="trow"><span class="c1">${r.lienHolder||""}</span><span class="c2">${r.terms||""}</span><span class="c3">${r.rate?r.rate+"%":""}</span><span class="c5">${pFmt(r.principal)}</span></div>`).join("")}
