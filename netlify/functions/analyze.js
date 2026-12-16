@@ -1,4 +1,5 @@
 import https from 'https';
+import { requireUser, getAuthHeader, AuthError, sanitizeMessagesBody } from '../lib/auth.js';
 
 function callAnthropic(apiKey, body) {
   return new Promise((resolve, reject) => {
@@ -35,7 +36,7 @@ export const handler = async (event) => {
   const headers = {
     'Content-Type': 'application/json',
     'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Headers': 'Content-Type, x-fbmt-secret',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
     'Access-Control-Allow-Methods': 'POST, OPTIONS'
   };
 
@@ -47,11 +48,12 @@ export const handler = async (event) => {
     return { statusCode: 405, headers, body: JSON.stringify({ error: 'Method not allowed' }) };
   }
 
-  // ── Auth check ──────────────────────────────────────────────────────────
-  const FBMT_SECRET = process.env.FBMT_FUNCTION_SECRET;
-  const callerSecret = event.headers['x-fbmt-secret'];
-  if (!FBMT_SECRET || callerSecret !== FBMT_SECRET) {
-    return { statusCode: 401, headers, body: JSON.stringify({ error: 'Unauthorized' }) };
+  // ── Auth check: caller must be a signed-in, active user ─────────────────
+  try {
+    await requireUser(getAuthHeader(event.headers));
+  } catch (e) {
+    const status = e instanceof AuthError ? e.status : 500;
+    return { statusCode: status, headers, body: JSON.stringify({ error: e.message }) };
   }
 
   const ANTHROPIC_API_KEY = process.env.ANTHROPIC_API_KEY;
@@ -64,7 +66,8 @@ export const handler = async (event) => {
   }
 
   try {
-    const body = JSON.parse(event.body);
+    const payload = JSON.parse(event.body || '{}');
+    const body = sanitizeMessagesBody(payload, 'claude-sonnet-5-5', 2000);
     const result = await callAnthropic(ANTHROPIC_API_KEY, body);
     return { statusCode: result.status, headers, body: JSON.stringify(result.body) };
   } catch (err) {

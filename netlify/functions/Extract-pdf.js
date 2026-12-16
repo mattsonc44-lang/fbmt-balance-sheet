@@ -1,11 +1,13 @@
 // netlify/functions/Extract-pdf.js
-// ESM. Uses native fetch (Node 18+). Auth-gated with x-fbmt-secret to match analyze.js.
+// ESM. Uses native fetch (Node 18+). Requires a signed-in user (Supabase session token).
 // Accepts { base64, mediaType, model? } and returns the raw Anthropic response body.
 // The caller extracts JSON from result.content[0].text and merges it into the app's data shape.
 
 // Haiku is ~3-5x faster than Sonnet for structured extraction and still very
 // accurate on tabular balance-sheet data. Sonnet was blowing Netlify's function
 // timeout (10s free / 26s Pro) on multi-page PDFs.
+import { requireUser, getAuthHeader, AuthError, pickModel } from '../lib/auth.js';
+
 const DEFAULT_MODEL = 'claude-haiku-5-5';
 
 const EXTRACTION_PROMPT = `You are a financial data extractor for First Bank of Montana (FBMT).
@@ -76,7 +78,7 @@ export const handler = async (event) => {
   const headers = {
     'Content-Type': 'application/json',
     'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Headers': 'Content-Type, x-fbmt-secret',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
     'Access-Control-Allow-Methods': 'POST, OPTIONS',
   };
 
@@ -87,11 +89,12 @@ export const handler = async (event) => {
     return { statusCode: 405, headers, body: JSON.stringify({ error: 'Method not allowed' }) };
   }
 
-  // Auth — same pattern as analyze.js
-  const FBMT_SECRET = process.env.FBMT_FUNCTION_SECRET;
-  const callerSecret = event.headers['x-fbmt-secret'];
-  if (!FBMT_SECRET || callerSecret !== FBMT_SECRET) {
-    return { statusCode: 401, headers, body: JSON.stringify({ error: 'Unauthorized' }) };
+  // Auth — caller must be a signed-in, active user
+  try {
+    await requireUser(getAuthHeader(event.headers));
+  } catch (e) {
+    const status = e instanceof AuthError ? e.status : 500;
+    return { statusCode: status, headers, body: JSON.stringify({ error: e.message }) };
   }
 
   const ANTHROPIC_API_KEY = process.env.ANTHROPIC_API_KEY;
@@ -116,7 +119,7 @@ export const handler = async (event) => {
   const extractionPrompt = (typeof prompt === 'string' && prompt.trim()) ? prompt : EXTRACTION_PROMPT;
 
   const requestBody = {
-    model: model || DEFAULT_MODEL,
+    model: pickModel(model, DEFAULT_MODEL),
     // Lender-package PDFs with lots of machinery and debt rows can
     // exceed 4000 tokens in output, which silently truncates the JSON
     // and leaves the browser parser bailing on malformed data. Lifted

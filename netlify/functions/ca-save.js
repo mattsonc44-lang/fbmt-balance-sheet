@@ -9,17 +9,15 @@
 //
 // ESM (repo package.json has "type": "module").
 
-const SUPABASE_URL = process.env.SUPABASE_URL;
+import { requireUser, getAuthHeader, AuthError } from '../lib/auth.js';
+
+const SUPABASE_URL = (process.env.SUPABASE_URL || '').replace(/\/+$/, '');
 const SERVICE_ROLE = process.env.SUPABASE_SERVICE_ROLE_KEY;
-// Prefer the anon key for the auth/v1/user call — GoTrue uses it to pick
-// the project JWT secret used to verify the user's bearer token. Falls back
-// to the service role if the anon key isn't set in Netlify env.
-const ANON_KEY = process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY || SERVICE_ROLE;
 
 const STORAGE_PREFIX = 'fbmt_bs:';
 const cors = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'Content-Type, Authorization, x-fbmt-secret',
+  'Access-Control-Allow-Headers': 'Content-Type, Authorization',
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
 };
 const jsonHeaders = { 'Content-Type': 'application/json' };
@@ -123,7 +121,7 @@ export const handler = async (event) => {
   if (event.httpMethod !== 'POST')    return err(405, 'Method not allowed');
   if (!SUPABASE_URL || !SERVICE_ROLE)  return err(500, 'Server not configured (missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY)');
 
-  const authHeader = event.headers.authorization || event.headers.Authorization;
+  const authHeader = getAuthHeader(event.headers);
   if (!authHeader || !authHeader.startsWith('Bearer ')) return err(401, 'Missing auth token');
 
   let payload;
@@ -133,38 +131,18 @@ export const handler = async (event) => {
   if (!sheet_key || !sheet_data || typeof sheet_data !== 'object') return err(400, 'sheet_key and sheet_data are required');
 
   try {
-    // 1. Confirm caller identity via their JWT.
-    //
-    // GoTrue's auth/v1/user picks a project JWT secret based on the apikey
-    // header. Service role as apikey throws "unable to parse to verify
-    // signature" on some projects, so we use ANON_KEY and fall back to
-    // decoding the JWT locally if the HTTP call still fails for any reason.
-    let caUserId = null;
+    // 1. Confirm caller identity. Supabase Auth must verify the token; a
+    //    token it rejects is refused. (An earlier fallback decoded the JWT
+    //    without checking its signature, which let a forged token claim to
+    //    be any credit analyst.)
+    let caller;
     try {
-      const meResp = await fetch(SUPABASE_URL + '/auth/v1/user', {
-        headers: { 'Authorization': authHeader, 'apikey': ANON_KEY },
-      });
-      if (meResp.ok) {
-        const me = await meResp.json();
-        caUserId = me?.id || null;
-      }
-    } catch { /* fall through to local decode */ }
-    if (!caUserId) {
-      // Fallback: decode the JWT's "sub" claim without verifying signature.
-      // If the token is forged, the subsequent profiles-role check (service
-      // role lookup for this user id) will still catch a non-CA / non-admin.
-      try {
-        const token = (authHeader || '').replace(/^Bearer\s+/i, '');
-        const payload = token.split('.')[1];
-        if (payload) {
-          const b64 = payload.replace(/-/g, '+').replace(/_/g, '/');
-          const pad = b64.length % 4 ? '='.repeat(4 - (b64.length % 4)) : '';
-          const json = Buffer.from(b64 + pad, 'base64').toString('utf8');
-          caUserId = JSON.parse(json).sub || null;
-        }
-      } catch { /* leave null */ }
+      caller = await requireUser(authHeader);
+    } catch (e) {
+      return err(e instanceof AuthError ? e.status : 500, e.message);
     }
-    if (!caUserId) return err(401, 'Could not identify caller from session token.');
+    const caUserId = caller.user.id;
+    const callerRole = caller.profile.role;
 
     // 2. Verify this CA is allowed to write to the target lender's row.
     //
@@ -181,15 +159,10 @@ export const handler = async (event) => {
       //   (a) caller's profiles.role is 'ca' (not a random authenticated user)
       //   (b) target lender_user_id resolves to a profiles row with role='lender'
       // These checks run through the service role so RLS doesn't get in the way.
-      const [callerResp, lenderResp] = await Promise.all([
-        fetch(SUPABASE_URL + '/rest/v1/profiles?id=eq.' + encodeURIComponent(caUserId) + '&select=role',
-          { headers: { 'apikey': SERVICE_ROLE, 'Authorization': 'Bearer ' + SERVICE_ROLE } }),
-        fetch(SUPABASE_URL + '/rest/v1/profiles?id=eq.' + encodeURIComponent(new_import_lender_id) + '&select=role',
-          { headers: { 'apikey': SERVICE_ROLE, 'Authorization': 'Bearer ' + SERVICE_ROLE } }),
-      ]);
-      const caller = callerResp.ok ? await callerResp.json() : [];
+      const lenderResp = await fetch(
+        SUPABASE_URL + '/rest/v1/profiles?id=eq.' + encodeURIComponent(new_import_lender_id) + '&select=role',
+        { headers: { 'apikey': SERVICE_ROLE, 'Authorization': 'Bearer ' + SERVICE_ROLE } });
       const target = lenderResp.ok ? await lenderResp.json() : [];
-      const callerRole = Array.isArray(caller) && caller[0] && caller[0].role;
       const targetRole = Array.isArray(target) && target[0] && target[0].role;
       if (callerRole !== 'ca' && callerRole !== 'admin') {
         return err(403, 'Only credit-analyst or admin accounts can import on behalf of a lender.');

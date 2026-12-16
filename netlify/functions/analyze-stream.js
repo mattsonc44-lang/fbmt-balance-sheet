@@ -8,26 +8,29 @@
 // Client usage:
 //   fetch('/.netlify/functions/analyze-stream', {
 //     method: 'POST',
-//     headers: { 'Content-Type': 'application/json', 'x-fbmt-secret': SECRET },
+//     headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + accessToken },
 //     body: JSON.stringify({ model, max_tokens, system, messages })
 //   })
 //   then read response.body as a ReadableStream and parse SSE events looking for
 //   `content_block_delta` with `text_delta` — append `.delta.text` to your buffer.
 
+import { requireUser, getAuthHeader, AuthError, sanitizeMessagesBody } from '../lib/auth.js';
+
 export default async (req) => {
   const cors = {
     'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Headers': 'Content-Type, x-fbmt-secret',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
     'Access-Control-Allow-Methods': 'POST, OPTIONS',
   };
   if (req.method === 'OPTIONS') return new Response('', { status: 200, headers: cors });
   if (req.method !== 'POST')    return new Response(JSON.stringify({ error: 'Method not allowed' }), { status: 405, headers: { ...cors, 'Content-Type': 'application/json' } });
 
-  // Auth — shared secret, same pattern as analyze.js / Extract-pdf.js
-  const FBMT_SECRET = process.env.FBMT_FUNCTION_SECRET;
-  const callerSecret = req.headers.get('x-fbmt-secret');
-  if (!FBMT_SECRET || callerSecret !== FBMT_SECRET) {
-    return new Response(JSON.stringify({ error: 'Unauthorized' }), { status: 401, headers: { ...cors, 'Content-Type': 'application/json' } });
+  // Auth — caller must be a signed-in, active user (Supabase session token).
+  try {
+    await requireUser(getAuthHeader(req.headers));
+  } catch (e) {
+    const status = e instanceof AuthError ? e.status : 500;
+    return new Response(JSON.stringify({ error: e.message }), { status, headers: { ...cors, 'Content-Type': 'application/json' } });
   }
 
   const ANTHROPIC_API_KEY = process.env.ANTHROPIC_API_KEY;
@@ -46,7 +49,7 @@ export default async (req) => {
       'x-api-key': ANTHROPIC_API_KEY,
       'anthropic-version': '2023-06-01',
     },
-    body: JSON.stringify({ ...payload, stream: true }),
+    body: JSON.stringify({ ...sanitizeMessagesBody(payload, 'claude-haiku-5-5', 2500), stream: true }),
   });
 
   if (!upstream.ok || !upstream.body) {

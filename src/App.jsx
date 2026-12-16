@@ -1460,7 +1460,7 @@ function LinkedBusinessStep({ data, setData }) {
       // call can reference exact numbers), then generate the commentary.
       const extractResp = await fetch('/.netlify/functions/analyze', {
         method: 'POST',
-        headers: { 'Content-Type':'application/json', 'x-fbmt-secret': window.FBMT_FUNCTION_SECRET||'' },
+        headers: { 'Content-Type':'application/json', 'Authorization': 'Bearer ' + (currentSession?.access_token || window.__currentAccessToken || '') },
         body: JSON.stringify({
           model: 'claude-sonnet-5-5',
           max_tokens: 2000,
@@ -1480,7 +1480,7 @@ function LinkedBusinessStep({ data, setData }) {
       // Round-two call for the narrative summary.
       const summaryResp = await fetch('/.netlify/functions/analyze', {
         method: 'POST',
-        headers: { 'Content-Type':'application/json', 'x-fbmt-secret': window.FBMT_FUNCTION_SECRET||'' },
+        headers: { 'Content-Type':'application/json', 'Authorization': 'Bearer ' + (currentSession?.access_token || window.__currentAccessToken || '') },
         body: JSON.stringify({
           model: 'claude-sonnet-5-5',
           max_tokens: 1500,
@@ -1560,7 +1560,7 @@ function LinkedBusinessStep({ data, setData }) {
       // Extract structured P&L figures
       const extractResp = await fetch('/.netlify/functions/analyze', {
         method: 'POST',
-        headers: { 'Content-Type':'application/json', 'x-fbmt-secret': window.FBMT_FUNCTION_SECRET||'' },
+        headers: { 'Content-Type':'application/json', 'Authorization': 'Bearer ' + (currentSession?.access_token || window.__currentAccessToken || '') },
         body: JSON.stringify({
           model: 'claude-sonnet-5-5',
           max_tokens: 2000,
@@ -1580,7 +1580,7 @@ function LinkedBusinessStep({ data, setData }) {
       // Narrative summary
       const sumResp = await fetch('/.netlify/functions/analyze', {
         method: 'POST',
-        headers: { 'Content-Type':'application/json', 'x-fbmt-secret': window.FBMT_FUNCTION_SECRET||'' },
+        headers: { 'Content-Type':'application/json', 'Authorization': 'Bearer ' + (currentSession?.access_token || window.__currentAccessToken || '') },
         body: JSON.stringify({
           model: 'claude-sonnet-5-5',
           max_tokens: 1200,
@@ -1621,7 +1621,7 @@ function LinkedBusinessStep({ data, setData }) {
       setUploading(true); setUploadErr('');
       const resp = await fetch('/.netlify/functions/analyze', {
         method: 'POST',
-        headers: { 'Content-Type':'application/json', 'x-fbmt-secret': window.FBMT_FUNCTION_SECRET||'' },
+        headers: { 'Content-Type':'application/json', 'Authorization': 'Bearer ' + (currentSession?.access_token || window.__currentAccessToken || '') },
         body: JSON.stringify({
           model: 'claude-sonnet-5-5',
           max_tokens: 1500,
@@ -4318,11 +4318,14 @@ const custHeaders = () => ({
   'Authorization': 'Bearer ' + CUST_ANON_KEY(),
 });
 
+// The server looks up the client name and lender email from the share row
+// itself; it only needs the type and share id. (clientName / lenderEmail are
+// kept in the signature so existing call sites don't change.)
 async function notifySubmission(type, clientName, shareId, lenderEmail) {
   try {
     await fetch('/.netlify/functions/notify-submission', {
       method:'POST', headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({type, clientName, shareId, submittedAt:new Date().toISOString(), lenderEmail}),
+      body:JSON.stringify({type, shareId}),
     });
   } catch {}
 }
@@ -7263,7 +7266,7 @@ Rules:
 
       const resp = await fetch('/.netlify/functions/analyze', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-fbmt-secret': window.FBMT_FUNCTION_SECRET || '' },
+        headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + (currentSession?.access_token || window.__currentAccessToken || '') },
         body: JSON.stringify({
           model: 'claude-sonnet-5-5',
           max_tokens: 1200,
@@ -7409,7 +7412,7 @@ Rules: Cite dollar amounts and ratios. Reference year-over-year changes only if 
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'x-fbmt-secret': window.FBMT_FUNCTION_SECRET || '',
+          'Authorization': 'Bearer ' + (currentSession?.access_token || window.__currentAccessToken || ''),
         },
         body: JSON.stringify({
           model: 'claude-sonnet-5-5',
@@ -8104,7 +8107,7 @@ Rules:
 - Plain Markdown (headers + bullets). No tables.`;
                       const resp = await fetch('/.netlify/functions/analyze-stream', {
                         method: 'POST',
-                        headers: { 'Content-Type':'application/json', 'x-fbmt-secret': window.FBMT_FUNCTION_SECRET || '' },
+                        headers: { 'Content-Type':'application/json', 'Authorization': 'Bearer ' + (currentSession?.access_token || window.__currentAccessToken || '') },
                         body: JSON.stringify({
                           model: 'claude-haiku-5-5',
                           max_tokens: 2500,
@@ -8403,7 +8406,7 @@ function AdminScreen({ session, profile, onSignOut, onClose, onOpenPriceList, on
   const adminCall = async (action, params) => {
     const r = await fetch('/.netlify/functions/admin-user', {
       method:'POST',
-      headers:{'Content-Type':'application/json','x-fbmt-secret':window.FBMT_FUNCTION_SECRET||''},
+      headers:{'Content-Type':'application/json','Authorization': 'Bearer ' + (currentSession?.access_token || window.__currentAccessToken || '')},
       body:JSON.stringify({action,...params})
     });
     return r.json();
@@ -10474,7 +10477,7 @@ ${items.map((r,k) => `${r._i}. ${r.year} ${r.make} ${r.size||''} ${r.condition?'
         );
         const r = await fetch('/.netlify/functions/analyze-search', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'x-fbmt-secret': window.FBMT_FUNCTION_SECRET || '' },
+          headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + (currentSession?.access_token || window.__currentAccessToken || '') },
           body: JSON.stringify({
             model: 'claude-haiku-5-5',
             max_tokens: 2500,
@@ -10529,7 +10532,7 @@ ${items.map((r,k) => `${r._i}. ${r.year} ${r.make} ${r.size||''} ${r.condition?'
       // (legacy single-call path — retained below for the 404 fallback)
       const resp = await fetch('/.netlify/functions/analyze-search', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-fbmt-secret': window.FBMT_FUNCTION_SECRET || '' },
+        headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + (currentSession?.access_token || window.__currentAccessToken || '') },
         body: JSON.stringify({
           model: 'claude-haiku-5-5',
           max_tokens: 4000,
@@ -10544,7 +10547,7 @@ ${items.map((r,k) => `${r._i}. ${r.year} ${r.make} ${r.size||''} ${r.condition?'
         if (resp.status === 404) {
           const fb = await fetch('/.netlify/functions/analyze', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'x-fbmt-secret': window.FBMT_FUNCTION_SECRET || '' },
+            headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + (currentSession?.access_token || window.__currentAccessToken || '') },
             body: JSON.stringify({
               model: 'claude-haiku-5-5',
               max_tokens: 2000,
@@ -10679,7 +10682,7 @@ ${items.map((r,k) => describe(r,k)).join('\n')}`;
     try {
       const resp = await fetch('/.netlify/functions/analyze-search', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-fbmt-secret': window.FBMT_FUNCTION_SECRET || '' },
+        headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + (currentSession?.access_token || window.__currentAccessToken || '') },
         body: JSON.stringify({
           model: 'claude-haiku-5-5',
           max_tokens: 4000,
@@ -10694,7 +10697,7 @@ ${items.map((r,k) => describe(r,k)).join('\n')}`;
           // Fallback: no live web search.
           const fb = await fetch('/.netlify/functions/analyze', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'x-fbmt-secret': window.FBMT_FUNCTION_SECRET || '' },
+            headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + (currentSession?.access_token || window.__currentAccessToken || '') },
             body: JSON.stringify({
               model: 'claude-haiku-5-5',
               max_tokens: 2000,
@@ -10840,7 +10843,7 @@ ${items.map((r,k) => describe(r,k)).join('\n')}`;
       }
       const resp = await fetch('/.netlify/functions/analyze', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-fbmt-secret': window.FBMT_FUNCTION_SECRET || '' },
+        headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + (currentSession?.access_token || window.__currentAccessToken || '') },
         body: JSON.stringify({
           model: 'claude-sonnet-5-5',
           max_tokens: 1500,
@@ -11756,7 +11759,7 @@ Question: ${q}`,
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            "x-fbmt-secret": window.FBMT_FUNCTION_SECRET || '',
+            'Authorization': 'Bearer ' + (currentSession?.access_token || window.__currentAccessToken || ''),
           },
           body: JSON.stringify({
             base64,
@@ -11825,7 +11828,7 @@ Question: ${q}`,
         try {
           const budgResp = await fetch('/.netlify/functions/Extract-pdf', {
             method: 'POST',
-            headers: { 'Content-Type':'application/json', 'x-fbmt-secret': window.FBMT_FUNCTION_SECRET || '' },
+            headers: { 'Content-Type':'application/json', 'Authorization': 'Bearer ' + (currentSession?.access_token || window.__currentAccessToken || '') },
             body: JSON.stringify({
               base64,
               mediaType: 'application/pdf',
@@ -13216,7 +13219,7 @@ If no budget page exists, return {"budgetCrops":[],"budgetLivestock":[],"budgetM
     try {
       const resp = await fetch('/.netlify/functions/analyze', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-fbmt-secret': window.FBMT_FUNCTION_SECRET || '' },
+        headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + (currentSession?.access_token || window.__currentAccessToken || '') },
         body: JSON.stringify({
           model: 'claude-haiku-5-5',
           max_tokens: 1500,
@@ -13561,7 +13564,7 @@ FORMAT RULES — follow exactly:
     try {
       const resp = await fetch('/.netlify/functions/analyze-stream', {
         method: "POST",
-        headers: { "Content-Type": "application/json", "x-fbmt-secret": window.FBMT_FUNCTION_SECRET || '' },
+        headers: { "Content-Type": "application/json", 'Authorization': 'Bearer ' + (currentSession?.access_token || window.__currentAccessToken || '') },
         body: JSON.stringify(requestBody),
       });
       if (!resp.ok || !resp.body) {
@@ -13572,7 +13575,7 @@ FORMAT RULES — follow exactly:
           const fbBody = { ...requestBody, max_tokens: 1500 };
           const fb = await fetch('/.netlify/functions/analyze', {
             method: "POST",
-            headers: { "Content-Type": "application/json", "x-fbmt-secret": window.FBMT_FUNCTION_SECRET || '' },
+            headers: { "Content-Type": "application/json", 'Authorization': 'Bearer ' + (currentSession?.access_token || window.__currentAccessToken || '') },
             body: JSON.stringify(fbBody),
           });
           if (!fb.ok) { setCompInsight("Error from server (" + fb.status + "): " + (await fb.text())); setCompInsightLoading(false); return; }
@@ -13738,14 +13741,14 @@ Rules:
     try {
       const resp = await fetch('/.netlify/functions/analyze-stream', {
         method: 'POST',
-        headers: { 'Content-Type':'application/json', 'x-fbmt-secret': window.FBMT_FUNCTION_SECRET || '' },
+        headers: { 'Content-Type':'application/json', 'Authorization': 'Bearer ' + (currentSession?.access_token || window.__currentAccessToken || '') },
         body: JSON.stringify(requestBody),
       });
       if (!resp.ok || !resp.body) {
         const errText = await resp.text().catch(()=>'');
         if (resp.status === 404) {
           const fb = await fetch('/.netlify/functions/analyze', {
-            method:'POST', headers:{'Content-Type':'application/json','x-fbmt-secret': window.FBMT_FUNCTION_SECRET || ''},
+            method:'POST', headers:{'Content-Type':'application/json','Authorization': 'Bearer ' + (currentSession?.access_token || window.__currentAccessToken || '')},
             body: JSON.stringify({ ...requestBody, max_tokens: 1500 }),
           });
           if (!fb.ok) { setCreditSummary('Error from server ('+fb.status+'): '+(await fb.text())); setCreditSummaryLoading(false); return; }
@@ -15794,7 +15797,7 @@ ${extraPages}
   const extractMachineryFromPDF = async (b64) => {
     const resp = await fetch('/.netlify/functions/analyze', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-fbmt-secret': window.FBMT_FUNCTION_SECRET || '' },
+      headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + (currentSession?.access_token || window.__currentAccessToken || '') },
       body: JSON.stringify({
         model: 'claude-haiku-5-5',
         max_tokens: 4000,
