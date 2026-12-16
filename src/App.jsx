@@ -459,6 +459,174 @@ function saveFeatureFlags(flags) {
 
 const numVal = v => Number(String(v||"").replace(/[^0-9.-]/g,""))||0;
 
+// ── Balance sheet totals ────────────────────────────────────────────────────
+// The ONE place assets, liabilities, working capital and net worth are worked
+// out. The wizard, the printed balance sheet, saved-sheet totals, linked
+// entity net worths, the "what changed" explainer and the customer form all
+// call this, so they can't drift apart.
+
+const shareOf = r => numVal(r.share || '100') / 100;
+
+// Market livestock row value (before share %). Uses the detailed inputs
+// (# head × avg weight × price per lb/cwt, or # head × $/head) when they give
+// a non-zero total; otherwise the legacy single Value field, so sheets saved
+// before the breakout keep working.
+const marketLineValue = (r) => {
+  const head  = numVal(r.number);
+  const wt    = numVal(r.weightPerHd);
+  const price = numVal(r.pricePerUnit);
+  const basis = r.priceBasis || (wt > 0 ? 'cwt' : 'head');  // default to cwt when a weight is present
+  let computed = 0;
+  if (head > 0 && price > 0) {
+    if (basis === 'head')     computed = head * price;
+    else if (basis === 'lb')  computed = head * wt * price;
+    else if (basis === 'cwt') computed = head * (wt / 100) * price;
+  }
+  return computed > 0 ? computed : numVal(r.value);
+};
+
+// Breeding stock row value (before share %): # head × $/head when both are
+// entered, otherwise the legacy single Value field.
+const breedingLineValue = (r) => {
+  const computed = numVal(r.number) * numVal(r.valuePerHd);
+  return computed > 0 ? computed : numVal(r.value);
+};
+
+// Real-estate row value. Bases: 'acre' (default/legacy) acres × valuePerAcre;
+// 'lot' flat $/lot; 'total' lump value. valuePerAcre holds the number entered
+// under any basis.
+const reLineValue = (r) => {
+  const basis = r.valueBasis || 'acre';
+  const vpu = numVal(r.valuePerAcre);
+  return basis === 'acre' ? numVal(r.acres) * vpu : vpu;
+};
+
+// Lender's per-row depreciation haircut on vehicles / equipment, as a percent
+// (0-100). Blank = no haircut. The borrower's stated value is left untouched.
+const depVal = (r) => {
+  const d = Math.max(0, Math.min(100, numVal(r.depreciation)));
+  return numVal(r.value) * (1 - d / 100);
+};
+
+// Owner's % stake in a business attached to a personal financial statement.
+// A blank box means 100% (the box's placeholder); otherwise clamp to 0-100.
+const pfsOwnershipPct = (b) => {
+  const v = b && b.ownershipPct;
+  if (v === '' || v == null) return 100;
+  const pct = Number(v);
+  return Number.isFinite(pct) ? Math.max(0, Math.min(100, pct)) : 100;
+};
+
+// Owner's share of each linked entity's net worth. nwByName maps entity
+// name → that entity's net worth. Ownership defaults to 100%.
+const linkedEntitiesValue = (linkedEntities, nwByName) =>
+  (Array.isArray(linkedEntities) ? linkedEntities : []).reduce((s, e) => {
+    const name = typeof e === 'string' ? e : (e && e.name);
+    if (!name) return s;
+    const pct = numVal((e && e.ownership) || '100') || 100;
+    return s + (Number((nwByName || {})[name]) || 0) * (pct / 100);
+  }, 0);
+
+// opts.linkedEntityVal: value of linked entities to add as an asset (the
+//   caller works it out, since it needs other sheets).
+// opts.applyDepreciation: false shows stated values for vehicles/equipment
+//   (the customer form, where the lender's haircut doesn't apply).
+// opts.agOnly: true keeps the ag totals even on a personal financial
+//   statement (the printed ag balance sheet layout).
+function computeBalanceTotals(d, { linkedEntityVal = 0, applyDepreciation = true, agOnly = false } = {}) {
+  d = d || {};
+  const n = numVal;
+  const sum = (arr, f) => (Array.isArray(arr) ? arr : []).reduce((s, r) => s + (r ? f(r) : 0), 0);
+
+  // Current assets
+  const cash            = n(d.cashGlacier) + sum(d.cashOther, r => n(r.amount));
+  const receivables     = sum(d.receivables, r => n(r.amount));
+  const federalPayments = Array.isArray(d.federalPayments) ? sum(d.federalPayments, r => n(r.amount)) : n(d.federalPayments);
+  const marketLivestock = sum(d.livestockMarket, r => marketLineValue(r) * shareOf(r));
+  const farmProducts    = sum(d.farmProducts, r => n(r.quantity) * n(r.pricePerUnit) * shareOf(r));
+  const cropInvestment  = sum(d.cropInvestment, r => n(r.acres) * n(r.valuePerAcre));
+  const supplies        = sum(d.supplies, r => n(r.value));
+  const otherCurrent    = sum(d.otherCurrent, r => n(r.amount));
+  const totalCurrentAssets = cash + receivables + federalPayments + marketLivestock + farmProducts + cropInvestment + supplies + otherCurrent;
+
+  // Long-term assets
+  const assetValue    = applyDepreciation ? depVal : (r => n(r.value));
+  const breedingStock = sum(d.breedingStock, r => breedingLineValue(r) * shareOf(r));
+  const realEstate    = sum(d.realEstate, reLineValue);
+  const reContracts   = sum(d.reContracts, r => n(r.amount));
+  const vehicles      = sum(d.vehicles, assetValue);
+  const machinery     = sum(d.machinery, assetValue);
+  const otherAssets   = sum(d.otherAssets, r => n(r.amount));
+  const totalLTAssets = breedingStock + realEstate + reContracts + vehicles + machinery + otherAssets;
+
+  // Current liabilities
+  const operatingNotes = sum(d.operatingNotes, r => n(r.balance));
+  const accountsDue    = sum(d.accountsDue, r => n(r.amount));
+  const intermedCurrent   = sum(d.intermediatDebt, r => n(r.annualPmt));
+  const intermedLT        = sum(d.intermediatDebt, r => Math.max(0, n(r.principal) - n(r.annualPmt)));
+  const intermedPrincipal = sum(d.intermediatDebt, r => n(r.principal));
+  // Unified reDebt: the next payment covers accrued interest first; only the
+  // rest reduces principal. Principal reduction + accrued interest are
+  // current; the remaining principal is long-term. Legacy reCurrent and
+  // reMortgages arrays still count so older sheets keep working.
+  const reDebtPrinCurrent = sum(d.reDebt, r => Math.max(0, n(r.annualPmt) - n(r.accruedInterest)));
+  const reDebtAccrued     = sum(d.reDebt, r => n(r.accruedInterest));
+  const reDebtLT          = sum(d.reDebt, r => Math.max(0, n(r.principal) - Math.max(0, n(r.annualPmt) - n(r.accruedInterest))));
+  const reCurrent    = sum(d.reCurrent, r => n(r.annualPmt)) + reDebtPrinCurrent + reDebtAccrued;
+  const taxesDue     = n(d.taxesDue);
+  const otherCurrentLiab = sum(d.otherCurrentLiab, r => n(r.amount));
+  const totalCurrentLiab = operatingNotes + accountsDue + intermedCurrent + reCurrent + taxesDue + otherCurrentLiab;
+
+  // Long-term liabilities
+  const reMortgages      = sum(d.reMortgages, r => n(r.principal)) + reDebtLT;
+  const otherLiabilities = sum(d.otherLiabilities, r => n(r.balance));
+  const totalLTLiab      = intermedLT + reMortgages + otherLiabilities;
+
+  let totalAssets      = totalCurrentAssets + totalLTAssets + linkedEntityVal;
+  let totalLiabilities = totalCurrentLiab + totalLTLiab;
+
+  // Personal financial statements use their own schedules. Each linked
+  // business's adjusted equity × ownership % counts as an asset.
+  let pfsBizEquityShare = 0;
+  if (d.sheetType === 'pfs' && !agOnly) {
+    pfsBizEquityShare = sum(d.pfsLinkedBusinesses, b => {
+      const e = b.extract || {};
+      const adjA = n(e.totalAssets) + sum(b.manualAssets, r => n(r.amount));
+      const adjL = n(e.totalLiabilities) + sum(b.manualLiabilities, r => n(r.amount));
+      return (adjA - adjL) * (pfsOwnershipPct(b) / 100);
+    });
+    totalAssets =
+        sum(d.pfsCash, r => n(r.balance))
+      + sum(d.pfsSecurities, r => n(r.marketValue))
+      + sum(d.pfsLifeInsurance, r => n(r.cashValue))
+      + sum(d.pfsReceivables, r => n(r.marketValue))
+      + sum(d.pfsRealEstate, r => n(r.marketValue))
+      + n(d.assetProfitSharing) + n(d.assetPensionIRA)
+      + n(d.assetAutos) + n(d.assetPersonalProperty)
+      + n(d.assetOther1Amt) + n(d.assetOther2Amt)
+      + pfsBizEquityShare
+      + linkedEntityVal;
+    totalLiabilities =
+        sum(d.pfsShortTermNotes, r => n(r.balance))
+      + sum(d.pfsCreditAccounts, r => n(r.balance))
+      + sum(d.pfsLifeInsurance, r => n(r.loans))
+      + sum(d.pfsRealEstate, r => n(r.mortgageBalance))
+      + n(d.liabTaxes) + n(d.liabOther1Amt) + n(d.liabOther2Amt);
+  }
+
+  return {
+    cash, receivables, federalPayments, marketLivestock, farmProducts, cropInvestment,
+    supplies, otherCurrent, totalCurrentAssets,
+    breedingStock, realEstate, reContracts, vehicles, machinery, otherAssets, totalLTAssets,
+    linkedEntityVal, pfsBizEquityShare, totalAssets,
+    operatingNotes, accountsDue, intermedCurrent, intermedLT, intermedPrincipal,
+    reDebtPrinCurrent, reDebtAccrued, reDebtLT, reCurrent, taxesDue, otherCurrentLiab,
+    totalCurrentLiab, reMortgages, otherLiabilities, totalLTLiab, totalLiabilities,
+    workingCapital: totalCurrentAssets - totalCurrentLiab,
+    netWorth: totalAssets - totalLiabilities,
+  };
+}
+
 // ── Equipment / vehicle price check helpers ────────────────────────────────
 // Results are stored by row position, so each one also records which piece it
 // was for. If rows are deleted, reordered or edited, a result whose piece no
@@ -2624,37 +2792,17 @@ function computeNWExplainer(priorSheet, newerSheet) {
   if (!priorSheet || !newerSheet) return null;
   const n = v => Number(String(v||'').replace(/[^0-9.-]/g,''))||0;
   const sumArr = (arr, k) => (Array.isArray(arr)?arr:[]).reduce((s,r) => s + n(r[k]), 0);
-  // Totals for each side (inline to avoid cross-dependencies).
+  // Totals for each side, from the same calculation as the sheet itself.
   const totals = (d) => {
-    const _dep = r => n(r.value) * (1 - Math.max(0, Math.min(100, n(r.depreciation)))/100);
-    const cash = n(d.cashGlacier) + sumArr(d.cashOther, 'amount');
-    const rec  = sumArr(d.receivables, 'amount');
-    const fed  = Array.isArray(d.federalPayments) ? sumArr(d.federalPayments, 'amount') : n(d.federalPayments);
-    const ls   = sumArr(d.livestockMarket, 'value');
-    const fp   = (Array.isArray(d.farmProducts)?d.farmProducts:[]).reduce((s,r)=>s + n(r.quantity)*n(r.pricePerUnit)*(n(r.share||'100')/100), 0);
-    const ci   = (Array.isArray(d.cropInvestment)?d.cropInvestment:[]).reduce((s,r)=>s + n(r.acres)*n(r.valuePerAcre), 0);
-    const sup  = sumArr(d.supplies, 'value');
-    const oc   = sumArr(d.otherCurrent, 'amount');
-    const tc   = cash+rec+fed+ls+fp+ci+sup+oc;
-    const bs   = sumArr(d.breedingStock, 'value');
-    const re   = (Array.isArray(d.realEstate)?d.realEstate:[]).reduce((s,r)=>s + n(r.acres)*n(r.valuePerAcre), 0);
-    const veh  = (d.vehicles ||[]).reduce((s,r)=>s + _dep(r), 0);
-    const mch  = (d.machinery||[]).reduce((s,r)=>s + _dep(r), 0);
-    const oa   = sumArr(d.otherAssets, 'amount');
-    const tlt  = bs+re+veh+mch+oa;
-    const ta   = tc+tlt;
-    const on   = sumArr(d.operatingNotes, 'balance');
-    const ad   = sumArr(d.accountsDue, 'amount');
-    const idp  = sumArr(d.intermediatDebt, 'principal');
-    const rem  = sumArr(d.reMortgages, 'principal') + sumArr(d.reDebt, 'principal');
-    const tx   = n(d.taxesDue);
-    const ocl  = sumArr(d.otherCurrentLiab, 'amount');
-    const ol   = sumArr(d.otherLiabilities, 'balance');
-    const tl   = on+ad+idp+rem+tx+ocl+ol;
+    const t = computeBalanceTotals(d);
     return {
-      ta, tl, nw:ta-tl, tc, tcl:on+ad+tx+ocl, wc:tc-(on+ad+tx+ocl),
-      re, veh, mch, bs, ls, fp, ci,
-      opLoc:on, termDebt:idp, reDebt:rem,
+      ta:t.totalAssets, tl:t.totalLiabilities, nw:t.netWorth,
+      tc:t.totalCurrentAssets, tcl:t.totalCurrentLiab, wc:t.workingCapital,
+      re:t.realEstate, veh:t.vehicles, mch:t.machinery, bs:t.breedingStock,
+      ls:t.marketLivestock, fp:t.farmProducts, ci:t.cropInvestment,
+      opLoc:t.operatingNotes,
+      termDebt:t.intermedPrincipal,
+      reDebt:sumArr(d.reMortgages, 'principal') + sumArr(d.reDebt, 'principal'),
     };
   };
   const a = totals(priorSheet);
@@ -5118,57 +5266,22 @@ function CustomerBalanceSheetForm({shareId}) {
   if(!data) return <div style={{...pageStyle,display:'flex',alignItems:'center',justifyContent:'center'}}><div style={{color:'#888'}}>Loading...</div></div>;
 
   // Totals
-  const cashTot = n(data.cashGlacier)+(data.cashOther||[]).reduce((s,r)=>s+n(r.amount),0);
-  const farmProdTot = (data.farmProducts||[]).reduce((s,r)=>s+n(r.quantity)*n(r.pricePerUnit)*(n(r.share||100)/100),0);
-  // Mirror the lender's row-level helpers so the customer-facing form
-  // computes identical totals when they type head/wt/price into the new
-  // breakdown inputs (and falls back to the legacy single `value` field so
-  // older sheets stay accurate).
-  const _mktLs = r => {
-    const head = n(r.number), wt = n(r.weightPerHd), price = n(r.pricePerUnit);
-    const basis = r.priceBasis || (wt > 0 ? 'cwt' : 'head');
-    let c = 0;
-    if (head > 0 && price > 0) {
-      if (basis === 'head') c = head * price;
-      else if (basis === 'lb') c = head * wt * price;
-      else if (basis === 'cwt') c = head * (wt / 100) * price;
-    }
-    return (c > 0 ? c : n(r.value)) * (n(r.share || '100') / 100);
-  };
-  const _brLs = r => {
-    const head = n(r.number), vph = n(r.valuePerHd);
-    const c = head * vph;
-    return (c > 0 ? c : n(r.value)) * (n(r.share || '100') / 100);
-  };
-  const _reVal = r => {
-    const basis = r.valueBasis || 'acre';
-    const vpu = n(r.valuePerAcre);
-    return basis === 'acre' ? n(r.acres) * vpu : vpu;
-  };
-  const lsMktTot = (data.livestockMarket||[]).reduce((s,r)=>s+_mktLs(r),0);
-  const cropInvTot = (data.cropInvestment||[]).reduce((s,r)=>s+n(r.acres)*n(r.valuePerAcre),0);
-  const breedTot = (data.breedingStock||[]).reduce((s,r)=>s+_brLs(r),0);
-  const reTot = (data.realEstate||[]).reduce((s,r)=>s+_reVal(r),0);
-  const vehTot = (data.vehicles||[]).reduce((s,r)=>s+n(r.value),0);
-  const machTot = (data.machinery||[]).reduce((s,r)=>s+n(r.value),0);
-  const otherATot = (data.otherAssets||[]).reduce((s,r)=>s+n(r.amount),0);
-  const fedPay = Array.isArray(data.federalPayments)?(data.federalPayments||[]).reduce((s,r)=>s+n(r.amount),0):n(data.federalPayments);
-  const supTot = (data.supplies||[]).reduce((s,r)=>s+n(r.value),0);
-  const otherCurTot = (data.otherCurrent||[]).reduce((s,r)=>s+n(r.amount),0);
-  const recTot = (data.receivables||[]).reduce((s,r)=>s+n(r.amount),0);
-  const reContractsTotAsset = (data.reContracts||[]).reduce((s,r)=>s+n(r.amount),0);
-  const totalAssets = cashTot+recTot+farmProdTot+lsMktTot+cropInvTot+fedPay+supTot+otherCurTot+breedTot+reTot+reContractsTotAsset+vehTot+machTot+otherATot;
-  const opNotesTot = (data.operatingNotes||[]).reduce((s,r)=>s+n(r.balance),0);
-  const termTot = (data.intermediatDebt||[]).reduce((s,r)=>s+n(r.annualPmt),0);
-  const reMortTot = (data.reMortgages||[]).reduce((s,r)=>s+n(r.principal),0);
-  const otherLTot = (data.otherLiabilities||[]).reduce((s,r)=>s+n(r.balance),0);
-  const taxTot = n(data.taxesDue);
-  const acctsDueTot = (data.accountsDue||[]).reduce((s,r)=>s+n(r.amount),0);
-  const reCurTot = (data.reCurrent||[]).reduce((s,r)=>s+n(r.annualPmt),0);
-  const otherCurLiabTot = (data.otherCurrentLiab||[]).reduce((s,r)=>s+n(r.amount),0);
-  const reContractsTot = (data.reContracts||[]).reduce((s,r)=>s+n(r.amount),0);
-  const totalLiab = opNotesTot+termTot+reMortTot+otherLTot+taxTot+acctsDueTot+reCurTot+otherCurLiabTot;
-  const netWorth = totalAssets-totalLiab;
+  // Same math as the lender's wizard (computeBalanceTotals), except that
+  // vehicles and equipment show the customer's stated values: the lender's
+  // depreciation haircut isn't applied on the customer's form.
+  const _bt = computeBalanceTotals(data, { applyDepreciation: false });
+  const _mktLs = r => marketLineValue(r) * shareOf(r);
+  const _brLs  = r => breedingLineValue(r) * shareOf(r);
+  const _reVal = reLineValue;
+  const cashTot = _bt.cash, recTot = _bt.receivables, fedPay = _bt.federalPayments;
+  const farmProdTot = _bt.farmProducts, lsMktTot = _bt.marketLivestock, cropInvTot = _bt.cropInvestment;
+  const supTot = _bt.supplies, otherCurTot = _bt.otherCurrent;
+  const breedTot = _bt.breedingStock, reTot = _bt.realEstate, reContractsTot = _bt.reContracts;
+  const vehTot = _bt.vehicles, machTot = _bt.machinery, otherATot = _bt.otherAssets;
+  const opNotesTot = _bt.operatingNotes, acctsDueTot = _bt.accountsDue, otherCurLiabTot = _bt.otherCurrentLiab;
+  const termTot = _bt.intermedCurrent; // shown as "Annual Payments"
+  const reCurTot = (data.reCurrent||[]).reduce((s,r)=>s+n(r.annualPmt),0); // this section's own rows
+  const totalAssets = _bt.totalAssets, totalLiab = _bt.totalLiabilities, netWorth = _bt.netWorth;
 
   const rowStyle={display:'flex',gap:8,alignItems:'center',marginBottom:8,padding:'8px 10px',background:'#f9f5f5',borderRadius:6};
   const remBtn=(k,i)=><button type="button" onClick={()=>remRow(k,i)} style={{background:'#fee2e2',color:'#b91c1c',border:'none',borderRadius:4,padding:'2px 8px',cursor:'pointer',fontSize:14,flexShrink:0}}>×</button>;
@@ -12666,141 +12779,25 @@ If no budget page exists, return {"budgetCrops":[],"budgetLivestock":[],"budgetM
 
   // ── Calculations ───────────────────────────────────────────────────────────
   const n = numVal;
-  const cashTotal = n(data.cashGlacier) + data.cashOther.reduce((s,r)=>s+n(r.amount),0);
-  const recTotal = data.receivables.reduce((s,r)=>s+n(r.amount),0);
-  const fedPay = Array.isArray(data.federalPayments)
-    ? data.federalPayments.reduce((s,r)=>s+n(r.amount),0)
-    : n(data.federalPayments);
-  // Market livestock row value — supports both the detailed inputs
-  // (# head × avg weight × price per lb/cwt or # head × $/head) AND the
-  // legacy single-Value field for sheets saved before this breakout. If
-  // the detailed inputs produce a non-zero total, use that; otherwise
-  // fall back to r.value so pre-existing data keeps working.
-  const marketLineValue = (r) => {
-    const head  = n(r.number);
-    const wt    = n(r.weightPerHd);
-    const price = n(r.pricePerUnit);
-    const basis = r.priceBasis || (wt > 0 ? 'cwt' : 'head');  // default to cwt when a weight is present
-    let computed = 0;
-    if (head > 0 && price > 0) {
-      if (basis === 'head')     computed = head * price;
-      else if (basis === 'lb')  computed = head * wt * price;
-      else if (basis === 'cwt') computed = head * (wt / 100) * price;
-    }
-    return computed > 0 ? computed : n(r.value);
-  };
-  const lsMktTotal = data.livestockMarket.reduce((s,r)=>s+marketLineValue(r)*(n(r.share||'100')/100),0);
-  const farmProdTotal = data.farmProducts.reduce((s,r)=>s+n(r.quantity)*n(r.pricePerUnit)*(n(r.share||"100")/100),0);
-  const cropInv = data.cropInvestment.reduce((s,r)=>s+n(r.acres)*n(r.valuePerAcre),0);
-  const suppliesTotal = data.supplies.reduce((s,r)=>s+n(r.value),0);
-  const otherCurTotal = data.otherCurrent.reduce((s,r)=>s+n(r.amount),0);
-  const totalCurrentAssets = cashTotal+recTotal+fedPay+lsMktTotal+farmProdTotal+cropInv+suppliesTotal+otherCurTotal;
-  // Breeding stock row value — # head × $/head when both are entered,
-  // otherwise fall back to the legacy single Value field so older sheets
-  // keep working untouched.
-  const breedingLineValue = (r) => {
-    const head = n(r.number);
-    const vph  = n(r.valuePerHd);
-    const computed = head * vph;
-    return computed > 0 ? computed : n(r.value);
-  };
-  const breedingTotal = data.breedingStock.reduce((s,r)=>s+breedingLineValue(r)*(n(r.share||'100')/100),0);
-  // Real-estate row value — supports three bases:
-  //   'acre' (default/legacy): acres × valuePerAcre
-  //   'lot':  flat $/lot (acres field becomes informational)
-  //   'total': lump total value typed directly
-  // The valuePerAcre field is reused as the number entered under any basis.
-  const reLineValue = (r) => {
-    const basis = r.valueBasis || 'acre';
-    const vpu = n(r.valuePerAcre);
-    if (basis === 'acre') return n(r.acres) * vpu;
-    return vpu; // lot or total — flat value
-  };
-  const reTotal = data.realEstate.reduce((s,r) => s + reLineValue(r), 0);
-  const reConTotal = data.reContracts.reduce((s,r)=>s+n(r.amount),0);
-  // Per-row depreciation lets the lender haircut each piece of equipment /
-  // each vehicle without touching the borrower's stated value. depreciation
-  // is a percent (0-100) stored on the row. Depreciated value = stated × (1 - d/100).
-  // depreciation null/undefined/'' = no haircut, so existing rows behave the same.
-  const depVal = r => {
-    const v = n(r.value);
-    const d = Math.max(0, Math.min(100, n(r.depreciation)));
-    return v * (1 - d/100);
-  };
-  const vehiclesVal = data.vehicles.reduce((s,r)=>s+depVal(r),0);
-  const machVal = data.machinery.reduce((s,r)=>s+depVal(r),0);
-  const otherAssetsTotal = data.otherAssets.reduce((s,r)=>s+n(r.amount),0);
-  const totalLTAssets = breedingTotal+reTotal+reConTotal+vehiclesVal+machVal+otherAssetsTotal;
-  const linkedEntityVal = normalizeLinked(data.linkedEntities).reduce((s, e) => {
-    const nw = linkedEntityNWMap[e.name] || 0;
-    const pct = numVal(e.ownership || '100') || 100;
-    return s + nw * (pct / 100);
-  }, 0);
-  // For commercial sheets, override totals with the commercial-field
-  // sums so the sidebar RunningTotal (Assets / Liabilities / Net Worth)
-  // reflects the commercial data entry, not ag arrays that are empty.
-  // Linked-business equity contribution — each attached business's
-  // adjusted equity × ownership % flows into the applicant's net worth
-  // as an "Investment in business" asset. Default ownership 100% if the
-  // lender hasn't set one yet.
-  const _pfsBizEquityShare = (data.sheetType === 'pfs')
-    ? (data.pfsLinkedBusinesses||[]).reduce((s, b) => {
-        const e = b.extract || {};
-        const adjA = n(e.totalAssets) + (b.manualAssets||[]).reduce((ss,r)=>ss+n(r.amount),0);
-        const adjL = n(e.totalLiabilities) + (b.manualLiabilities||[]).reduce((ss,r)=>ss+n(r.amount),0);
-        const equity = adjA - adjL;
-        const pct = Math.max(0, Math.min(100, Number(b.ownershipPct || 100)));
-        return s + equity * (pct / 100);
-      }, 0)
-    : 0;
-  // PFS asset total — rolls up schedule totals + summary lines + the
-  // business-equity share.
-  const _pfsAssets = (data.sheetType === 'pfs') ? (
-      (data.pfsCash||[]).reduce((s,r)=>s+n(r.balance),0)
-    + (data.pfsSecurities||[]).reduce((s,r)=>s+n(r.marketValue),0)
-    + (data.pfsLifeInsurance||[]).reduce((s,r)=>s+n(r.cashValue),0)
-    + (data.pfsReceivables||[]).reduce((s,r)=>s+n(r.marketValue),0)
-    + (data.pfsRealEstate||[]).reduce((s,r)=>s+n(r.marketValue),0)
-    + n(data.assetProfitSharing) + n(data.assetPensionIRA)
-    + n(data.assetAutos) + n(data.assetPersonalProperty)
-    + n(data.assetOther1Amt) + n(data.assetOther2Amt)
-    + _pfsBizEquityShare
-    + linkedEntityVal
-  ) : null;
-  const totalAssets = _pfsAssets !== null ? _pfsAssets : (totalCurrentAssets + totalLTAssets + linkedEntityVal);
-  const opNotesTotal = data.operatingNotes.reduce((s,r)=>s+n(r.balance),0);
-  const acctsDueTotal = data.accountsDue.reduce((s,r)=>s+n(r.amount),0);
-  const intermedCurrentPortion = data.intermediatDebt.reduce((s,r)=>s+n(r.annualPmt),0);
-  const intermedLTPortion = data.intermediatDebt.reduce((s,r)=>s+Math.max(0,n(r.principal)-n(r.annualPmt)),0);
+  // All balance sheet math lives in computeBalanceTotals (top of file); the
+  // names below are what the rest of the wizard reads.
+  const linkedEntityVal = linkedEntitiesValue(normalizeLinked(data.linkedEntities), linkedEntityNWMap);
+  const {
+    cash: cashTotal, receivables: recTotal, federalPayments: fedPay,
+    marketLivestock: lsMktTotal, farmProducts: farmProdTotal, cropInvestment: cropInv,
+    supplies: suppliesTotal, otherCurrent: otherCurTotal, totalCurrentAssets,
+    breedingStock: breedingTotal, realEstate: reTotal, reContracts: reConTotal,
+    vehicles: vehiclesVal, machinery: machVal, otherAssets: otherAssetsTotal, totalLTAssets,
+    pfsBizEquityShare: _pfsBizEquityShare, totalAssets,
+    operatingNotes: opNotesTotal, accountsDue: acctsDueTotal,
+    intermedCurrent: intermedCurrentPortion, intermedLT: intermedLTPortion,
+    reDebtPrinCurrent, reDebtAccrued: reDebtAccruedTotal, reDebtLT: reDebtLTPortion,
+    reCurrent: reCurrentTotal, taxesDue: taxesDueVal, otherCurrentLiab: otherCLTotal,
+    totalCurrentLiab, reMortgages: reMortTotal, otherLiabilities: otherLiabTotal,
+    totalLiabilities, netWorth, workingCapital,
+  } = computeBalanceTotals(data, { linkedEntityVal });
   const intermedTotal = intermedCurrentPortion; // alias used in summary display
-  // Unified reDebt contributes BOTH to current-portion totals (annual pmt)
-  // and long-term totals (principal − annual pmt). Legacy reCurrent + reMortgages
-  // arrays still contribute separately so older sheets keep working.
-  // Current portion = principal that comes off in the next 12 months +
-  // accrued interest owed now. Only (annualPmt − accruedInt) actually reduces
-  // principal; the interest piece is a current liability by itself.
-  const reDebtPrinCurrent   = (data.reDebt||[]).reduce((s,r)=>s+Math.max(0, n(r.annualPmt) - n(r.accruedInterest)),0);
-  const reDebtAccruedTotal  = (data.reDebt||[]).reduce((s,r)=>s+n(r.accruedInterest),0);
   const reDebtCurrentPortion = reDebtPrinCurrent + reDebtAccruedTotal;
-  const reDebtLTPortion     = (data.reDebt||[]).reduce((s,r)=>s+Math.max(0, n(r.principal)-Math.max(0, n(r.annualPmt) - n(r.accruedInterest))),0);
-  const reCurrentTotal = data.reCurrent.reduce((s,r)=>s+n(r.annualPmt),0) + reDebtCurrentPortion;
-  const taxesDueVal = n(data.taxesDue);
-  const otherCLTotal = data.otherCurrentLiab.reduce((s,r)=>s+n(r.amount),0);
-  const totalCurrentLiab = opNotesTotal+acctsDueTotal+intermedCurrentPortion+reCurrentTotal+taxesDueVal+otherCLTotal;
-  const reMortTotal = data.reMortgages.reduce((s,r)=>s+n(r.principal),0) + reDebtLTPortion;
-  const otherLiabTotal = data.otherLiabilities.reduce((s,r)=>s+n(r.balance),0);
-  // PFS liability total — short-term notes, credit accounts, life-insurance
-  // loans, mortgages on real estate (incl. primary residence), taxes, other.
-  const _pfsLiab = (data.sheetType === 'pfs') ? (
-      (data.pfsShortTermNotes||[]).reduce((s,r)=>s+n(r.balance),0)
-    + (data.pfsCreditAccounts||[]).reduce((s,r)=>s+n(r.balance),0)
-    + (data.pfsLifeInsurance||[]).reduce((s,r)=>s+n(r.loans),0)
-    + (data.pfsRealEstate||[]).reduce((s,r)=>s+n(r.mortgageBalance),0)
-    + n(data.liabTaxes) + n(data.liabOther1Amt) + n(data.liabOther2Amt)
-  ) : null;
-  const totalLiabilities = _pfsLiab !== null ? _pfsLiab : (totalCurrentLiab + intermedLTPortion + reMortTotal + otherLiabTotal);
-  const netWorth = totalAssets - totalLiabilities;
-  const workingCapital = totalCurrentAssets - totalCurrentLiab;
 
   // Budget calcs
   const budgetCropTotal = data.budgetCrops.reduce((s,r)=>{
@@ -12896,80 +12893,21 @@ If no budget page exists, return {"budgetCrops":[],"budgetLivestock":[],"budgetM
 
   function sheetTotals(d) {
     if (!d) return {};
-    const m = numVal;
-    // Row-level helpers — must match the wizard math exactly so a linked
-    // entity's NW here equals the NW shown on that entity's own sheet.
-    const _mktLs = r => {
-      const head = m(r.number), wt = m(r.weightPerHd), price = m(r.pricePerUnit);
-      const basis = r.priceBasis || (wt > 0 ? 'cwt' : 'head');
-      let c = 0;
-      if (head > 0 && price > 0) {
-        if (basis === 'head') c = head * price;
-        else if (basis === 'lb') c = head * wt * price;
-        else if (basis === 'cwt') c = head * (wt / 100) * price;
-      }
-      return (c > 0 ? c : m(r.value)) * (m(r.share || '100') / 100);
-    };
-    const _brLs = r => {
-      const head = m(r.number), vph = m(r.valuePerHd);
-      const c = head * vph;
-      return (c > 0 ? c : m(r.value)) * (m(r.share || '100') / 100);
-    };
-    const _reVal = r => {
-      const basis = r.valueBasis || 'acre';
-      const vpu = m(r.valuePerAcre);
-      return basis === 'acre' ? m(r.acres) * vpu : vpu;
-    };
-    const _depVal = r => m(r.value) * (1 - Math.max(0, Math.min(100, m(r.depreciation))) / 100);
-
-    const cash = m(d.cashGlacier) + (d.cashOther||[]).reduce((s,r)=>s+m(r.amount),0);
-    const rec = (d.receivables||[]).reduce((s,r)=>s+m(r.amount),0);
-    const fp = (d.farmProducts||[]).reduce((s,r)=>s+m(r.quantity)*m(r.pricePerUnit)*(m(r.share||"100")/100),0);
-    const ci = (d.cropInvestment||[]).reduce((s,r)=>s+m(r.acres)*m(r.valuePerAcre),0);
-    const ls = (d.livestockMarket||[]).reduce((s,r)=>s+_mktLs(r),0);
-    const sup = (d.supplies||[]).reduce((s,r)=>s+m(r.value),0);
-    const oc = (d.otherCurrent||[]).reduce((s,r)=>s+m(r.amount),0);
-    const fedP = Array.isArray(d.federalPayments)
-      ? (d.federalPayments||[]).reduce((s,r)=>s+m(r.amount),0)
-      : m(d.federalPayments||"");
-    const tc = cash+rec+fedP+ls+fp+ci+sup+oc;
-    const bs = (d.breedingStock||[]).reduce((s,r)=>s+_brLs(r),0);
-    const re = (d.realEstate||[]).reduce((s,r)=>s+_reVal(r),0);
-    const veh = (d.vehicles||[]).reduce((s,r)=>s+_depVal(r),0);
-    const mach = (d.machinery||[]).reduce((s,r)=>s+_depVal(r),0);
-    const oa = (d.otherAssets||[]).reduce((s,r)=>s+m(r.amount),0);
-    const tlt = bs+re+(d.reContracts||[]).reduce((s,r)=>s+m(r.amount),0)+veh+mach+oa;
-    const ta = tc+tlt;
-    const on = (d.operatingNotes||[]).reduce((s,r)=>s+m(r.balance),0);
-    const ad = (d.accountsDue||[]).reduce((s,r)=>s+m(r.amount),0);
-    const id = (d.intermediatDebt||[]).reduce((s,r)=>s+m(r.annualPmt),0);
-    const idLT = (d.intermediatDebt||[]).reduce((s,r)=>s+Math.max(0,m(r.principal)-m(r.annualPmt)),0);
-    // RE debt (unified reDebt array) splits the next payment into interest +
-    // principal reduction. Accrued interest + principal reduction flow to
-    // current liabilities; the remaining principal flows to LT.
-    const reDebtPrinCur = (d.reDebt||[]).reduce((s,r)=>s+Math.max(0, m(r.annualPmt)-m(r.accruedInterest)), 0);
-    const reDebtAccrued = (d.reDebt||[]).reduce((s,r)=>s+m(r.accruedInterest), 0);
-    const reDebtLT      = (d.reDebt||[]).reduce((s,r)=>s+Math.max(0, m(r.principal) - Math.max(0, m(r.annualPmt)-m(r.accruedInterest))), 0);
-    const rc = (d.reCurrent||[]).reduce((s,r)=>s+m(r.annualPmt),0) + reDebtPrinCur + reDebtAccrued;
-    const ocl = (d.otherCurrentLiab||[]).reduce((s,r)=>s+m(r.amount),0);
-    const tcl = on+ad+id+rc+m(d.taxesDue)+ocl;
-    const rm = (d.reMortgages||[]).reduce((s,r)=>s+m(r.principal),0) + reDebtLT;
-    const ol = (d.otherLiabilities||[]).reduce((s,r)=>s+m(r.balance),0);
-    const tl = tcl+idLT+rm+ol;
+    const t = computeBalanceTotals(d);
     return {
-      "Cash & Bank":cash, "Receivables":rec, "Federal Payments":m(d.federalPayments),
-      "Market Livestock":ls, "Farm Products":fp, "Crop Investment":ci,
-      "Supplies":sup, "Other Current":oc, "Total Current Assets":tc,
-      "Breeding Stock":bs, "Real Estate":re,
-      "RE Contracts Rec.":(d.reContracts||[]).reduce((s,r)=>s+m(r.amount),0),
-      "Titled Vehicles":veh, "Machinery & Equip.":mach, "Other Assets":oa,
-      "Total LT Assets":tlt, "TOTAL ASSETS":ta,
-      "Operating Notes":on, "Accounts Due":ad, "Intermediate Debt (current)":id,
-      "RE Mortgage (current)":rc, "Income Taxes Due":m(d.taxesDue),
-      "Other Current Liab":ocl, "Total Current Liab":tcl,
-      "Intermediate Debt (LT)":idLT,
-      "RE Mortgages (LT)":rm, "Other Liabilities":ol,
-      "TOTAL LIABILITIES":tl, "WORKING CAPITAL":tc-tcl, "NET WORTH":ta-tl
+      "Cash & Bank":t.cash, "Receivables":t.receivables, "Federal Payments":t.federalPayments,
+      "Market Livestock":t.marketLivestock, "Farm Products":t.farmProducts, "Crop Investment":t.cropInvestment,
+      "Supplies":t.supplies, "Other Current":t.otherCurrent, "Total Current Assets":t.totalCurrentAssets,
+      "Breeding Stock":t.breedingStock, "Real Estate":t.realEstate,
+      "RE Contracts Rec.":t.reContracts,
+      "Titled Vehicles":t.vehicles, "Machinery & Equip.":t.machinery, "Other Assets":t.otherAssets,
+      "Total LT Assets":t.totalLTAssets, "TOTAL ASSETS":t.totalAssets,
+      "Operating Notes":t.operatingNotes, "Accounts Due":t.accountsDue, "Intermediate Debt (current)":t.intermedCurrent,
+      "RE Mortgage (current)":t.reCurrent, "Income Taxes Due":t.taxesDue,
+      "Other Current Liab":t.otherCurrentLiab, "Total Current Liab":t.totalCurrentLiab,
+      "Intermediate Debt (LT)":t.intermedLT,
+      "RE Mortgages (LT)":t.reMortgages, "Other Liabilities":t.otherLiabilities,
+      "TOTAL LIABILITIES":t.totalLiabilities, "WORKING CAPITAL":t.workingCapital, "NET WORTH":t.netWorth
     };
   }
 
@@ -14702,86 +14640,16 @@ Rules:
     const blank = (arr, min) => { const r=[...arr]; while(r.length<min) r.push({}); return r; };
 
     const n = numVal;
-    const linkedEntityVal = Object.entries(linkedNW||{}).reduce((s, [name, nw]) => {
-      const entries = (d.linkedEntities||[]).map(e => typeof e === 'string' ? { name: e, ownership: '100' } : e);
-      const entry = entries.find(e => e.name === name) || {};
-      const pct = numVal(entry.ownership || '100') || 100;
-      return s + (Number(nw) || 0) * (pct / 100);
-    }, 0);
-    // Mirror the wizard's per-row depreciation haircut.
-    const _depVal = r => n(r.value) * (1 - Math.max(0, Math.min(100, n(r.depreciation)))/100);
-    const vehiclesVal = (d.vehicles||[]).reduce((s,r)=>s+_depVal(r),0);
-    const machVal = (d.machinery||[]).reduce((s,r)=>s+_depVal(r),0);
-    // Market livestock + breeding stock use detailed head/wt/price inputs; fall
-    // back to r.value only when no computed total is available. Keep in sync
-    // with marketLineValue/breedingLineValue in the wizard.
-    const _mktLs = r => {
-      const head = n(r.number), wt = n(r.weightPerHd), price = n(r.pricePerUnit);
-      const basis = r.priceBasis || (wt > 0 ? 'cwt' : 'head');
-      let c = 0;
-      if (head > 0 && price > 0) {
-        if (basis === 'head') c = head * price;
-        else if (basis === 'lb') c = head * wt * price;
-        else if (basis === 'cwt') c = head * (wt/100) * price;
-      }
-      return (c > 0 ? c : n(r.value)) * (n(r.share||'100')/100);
-    };
-    const _brLs = r => {
-      const head = n(r.number), vph = n(r.valuePerHd);
-      const c = head * vph;
-      return (c > 0 ? c : n(r.value)) * (n(r.share||'100')/100);
-    };
-    const _reVal = r => {
-      const basis = r.valueBasis || 'acre';
-      const vpu = n(r.valuePerAcre);
-      return basis === 'acre' ? n(r.acres) * vpu : vpu;
-    };
-    const totalCurrentAssets = n(d.cashGlacier)
-      +(d.cashOther||[]).reduce((s,r)=>s+n(r.amount),0)
-      +(d.receivables||[]).reduce((s,r)=>s+n(r.amount),0)
-      +(d.federalPayments||[]).reduce((s,r)=>s+n(r.amount),0)
-      +(d.livestockMarket||[]).reduce((s,r)=>s+_mktLs(r),0)
-      +(d.farmProducts||[]).reduce((s,r)=>s+n(r.quantity)*n(r.pricePerUnit)*(n(r.share||'100')/100),0)
-      +(d.cropInvestment||[]).reduce((s,r)=>s+n(r.acres)*n(r.valuePerAcre),0)
-      +(d.supplies||[]).reduce((s,r)=>s+n(r.value),0)
-      +(d.otherCurrent||[]).reduce((s,r)=>s+n(r.amount),0);
-    const totalLTAssets = (d.breedingStock||[]).reduce((s,r)=>s+_brLs(r),0)
-      +(d.realEstate||[]).reduce((s,r)=>s+_reVal(r),0)
-      +vehiclesVal+machVal+(d.otherAssets||[]).reduce((s,r)=>s+n(r.amount),0)
-      +linkedEntityVal;
-    const totalAssets = totalCurrentAssets + totalLTAssets;
-    const opNotesTot = (d.operatingNotes||[]).reduce((s,r)=>s+n(r.balance),0)
-      +(d.accountsDue||[]).reduce((s,r)=>s+n(r.amount),0);
-    // Current-portion of term debt + RE current-portion + taxes flow into
-    // "current liabilities" bucket on the printed sheet. The reDebt array
-    // (unified RE debt entry) contributes its annualPmt here just like the
-    // on-screen math does; otherwise the printed Working Capital drifts
-    // from what the wizard shows.
-    const intermedCurrent = (d.intermediatDebt||[]).reduce((s,r)=>s+n(r.annualPmt),0);
-    // Current portion of RE debt = principal that will come off in the next
-    // 12 months. If accrued interest is set, the next payment covers interest
-    // first and only the remainder reduces principal, so the current-portion
-    // of principal = max(0, annualPmt − accruedInt). Accrued interest itself
-    // is a current liability, added separately below.
-    const reDebtPrinCur   = (d.reDebt||[]).reduce((s,r)=>s+Math.max(0, n(r.annualPmt) - n(r.accruedInterest)), 0);
-    const reDebtAccrued   = (d.reDebt||[]).reduce((s,r)=>s+n(r.accruedInterest), 0);
-    const reCurrentTot    = (d.reCurrent||[]).reduce((s,r)=>s+n(r.annualPmt),0) + reDebtPrinCur + reDebtAccrued;
-    // taxesDue is a plain string in the app schema, not an array.
-    const taxesDueVal     = n(d.taxesDue);
-    const otherCurLiabTot = (d.otherCurrentLiab||[]).reduce((s,r)=>s+n(r.amount),0);
-    const totalCurrentLiab = opNotesTot + intermedCurrent + reCurrentTot + taxesDueVal + otherCurLiabTot;
-    // Long-term portions: intermediate-debt principal minus current-portion,
-    // RE mortgages, reDebt long-term portion = principal − principal reduction
-    // from the next payment (NOT the whole payment — the interest piece
-    // doesn't reduce the balance).
-    const intermedPrincipal = (d.intermediatDebt||[]).reduce((s,r)=>s+n(r.principal),0);
-    const reMortTot         = (d.reMortgages||[]).reduce((s,r)=>s+n(r.principal),0);
-    const reDebtLT          = (d.reDebt||[]).reduce((s,r)=>s+Math.max(0, n(r.principal) - Math.max(0, n(r.annualPmt) - n(r.accruedInterest))), 0);
-    const otherLiabTot      = (d.otherLiabilities||[]).reduce((s,r)=>s+n(r.balance),0);
-    const totalLTLiab       = Math.max(intermedPrincipal - intermedCurrent, 0) + reMortTot + reDebtLT + otherLiabTot;
-    const totalLiabilities  = totalCurrentLiab + totalLTLiab;
-    const netWorth          = totalAssets - totalLiabilities;
-    const workingCapital    = totalCurrentAssets - totalCurrentLiab;
+    // Same math as the wizard (computeBalanceTotals); this layout is the ag
+    // balance sheet, so ag totals are used.
+    const linkedEntityVal = linkedEntitiesValue(d.linkedEntities, linkedNW);
+    const _bt = computeBalanceTotals(d, { linkedEntityVal, agOnly: true });
+    const _mktLs = r => marketLineValue(r) * shareOf(r);
+    const _brLs  = r => breedingLineValue(r) * shareOf(r);
+    const _reVal = reLineValue;
+    const vehiclesVal = _bt.vehicles;
+    const machVal = _bt.machinery;
+    const { totalCurrentAssets, totalAssets, totalCurrentLiab, totalLiabilities, netWorth, workingCapital } = _bt;
 
         const html = `<!DOCTYPE html><html><head><title>Balance Sheet - ${d.clientName}</title>
 <style>
@@ -14888,6 +14756,7 @@ ${blank(d.breedingStock.filter(r=>r.kind),3).map(r=>{const sh=numVal(r.share||"1
 <div class="sec">Real Estate:</div>
 <div class="trow th"><span class="c1">Acres</span><span class="c2">Type</span><span class="c3">$/Acre</span><span class="c5">Total Value</span></div>
 ${blank(d.realEstate.filter(r=>r.reType||r.acres),3).map(r=>{const basis=r.valueBasis||"acre";const unit=basis==="acre"?"/ac":basis==="lot"?"/lot":"";return`<div class="trow"><span class="c1">${r.acres?r.acres+" ac":""}</span><span class="c2">${r.reType||""}</span><span class="c3">${r.valuePerAcre?"$"+r.valuePerAcre+unit:""}</span><span class="c5">${pFmt(_reVal(r))}</span></div>`;}).join("")}
+${(d.reContracts||[]).filter(r=>r.description||numVal(r.amount)).length>0?`<div class="sec">Contracts for Deed Receivable:</div>${(d.reContracts||[]).filter(r=>r.description||numVal(r.amount)).map(r=>`<div class="row"><span>${r.description||""}</span><span>${pFmt(r.amount)}</span></div>`).join("")}`:""}
 <div class="row"><span>Titled Vehicles: (see schedule pg. 2)</span><span>${pFmt(vehiclesVal)}</span></div>
 <div class="row"><span>Machinery and Equipment: (see schedule pg. 2)</span><span>${pFmt(machVal)}</span></div>
 ${(d.otherAssets||[]).filter(r=>r.description||numVal(r.amount)).length>0?`<div class="sec">Other Assets:</div>${(d.otherAssets||[]).filter(r=>r.description||numVal(r.amount)).map(r=>`<div class="row"><span>${r.description||""}</span><span>${pFmt(r.amount)}</span></div>`).join("")}`:""}
@@ -15181,7 +15050,7 @@ ${extraPages}
           const ee = bb.extract || {};
           const adjA = n(ee.totalAssets) + (bb.manualAssets||[]).reduce((ss,r)=>ss+n(r.amount),0);
           const adjL = n(ee.totalLiabilities) + (bb.manualLiabilities||[]).reduce((ss,r)=>ss+n(r.amount),0);
-          const pct = Math.max(0, Math.min(100, Number(bb.ownershipPct ?? 100)));
+          const pct = pfsOwnershipPct(bb);
           const share = (adjA - adjL) * (pct/100);
           if (!share) return '';
           return `<tr><td class="lbl">Investment in ${bb.businessName}${pct !== 100 ? ' (' + pct + '%)' : ''}</td><td class="num">${money(share)}</td><td></td><td></td></tr>`;
@@ -17001,12 +16870,9 @@ ${anyDepr ? '<div class="foot">Net = stated Value × (1 − lender Depreciation 
         const sch7 = sumSched('pfsCreditAccounts','balance');
         const assetOtherTot = nn(data.assetProfitSharing)+nn(data.assetPensionIRA)+nn(data.assetAutos)+nn(data.assetPersonalProperty)+nn(data.assetOther1Amt)+nn(data.assetOther2Amt);
         const liabOtherTot  = nn(data.liabTaxes)+nn(data.liabOther1Amt)+nn(data.liabOther2Amt);
-        const assetSum = sch1+sch2+sch3Cash+sch4+sch5Primary+sch5Other+assetOtherTot;
-        const liabSum  = sch6+sch7+sch3Loans+sch5MortPri+sch5MortOth+liabOtherTot;
         // Net Worth now includes the owner's share of each linked
         // business's equity — same treatment as linked entities on the
         // ag sheet (Investment in Related Entities is an asset).
-        const nw = assetSum - liabSum; // base NW (before business equity)
         // Linked business roll-up
         const biz = data.pfsLinkedBusinesses || [];
         // Business roll-up uses adjusted figures when manual adjustments
@@ -17015,12 +16881,9 @@ ${anyDepr ? '<div class="foot">Net = stated Value × (1 − lender Depreciation 
         const bizAssets = biz.reduce((s,b)=>s+nn(b.extract?.totalAssets)+(b.manualAssets||[]).reduce((ss,r)=>ss+nn(r.amount),0),0);
         const bizLiabs  = biz.reduce((s,b)=>s+nn(b.extract?.totalLiabilities)+(b.manualLiabilities||[]).reduce((ss,r)=>ss+nn(r.amount),0),0);
         const bizEquity = bizAssets - bizLiabs;
-        const bizEquityShare = biz.reduce((s,b)=>{
-          const adjA = nn(b.extract?.totalAssets) + (b.manualAssets||[]).reduce((ss,r)=>ss+nn(r.amount),0);
-          const adjL = nn(b.extract?.totalLiabilities) + (b.manualLiabilities||[]).reduce((ss,r)=>ss+nn(r.amount),0);
-          const pct = Math.max(0, Math.min(100, Number(b.ownershipPct ?? 100)));
-          return s + (adjA - adjL) * (pct/100);
-        }, 0);
+        // Totals come from the shared calculation, so this page matches the
+        // sidebar and the printed PFS (including linked entities).
+        const bizEquityShare = _pfsBizEquityShare;
         const aA = data.applicantA || {};
         const aB = data.applicantB || {};
         const annualIncA = numVal(aA.incSalary)+numVal(aA.incBonus)+numVal(aA.incDividendsInt)+numVal(aA.incRentalNet)+numVal(aA.incAlimony)+numVal(aA.incOther);
@@ -17059,7 +16922,7 @@ ${anyDepr ? '<div class="foot">Net = stated Value × (1 − lender Depreciation 
                     {biz.map(b => {
                       const adjA = nn(b.extract?.totalAssets) + (b.manualAssets||[]).reduce((ss,r)=>ss+nn(r.amount),0);
                       const adjL = nn(b.extract?.totalLiabilities) + (b.manualLiabilities||[]).reduce((ss,r)=>ss+nn(r.amount),0);
-                      const pct = Math.max(0, Math.min(100, Number(b.ownershipPct ?? 100)));
+                      const pct = pfsOwnershipPct(b);
                       const share = (adjA - adjL) * (pct/100);
                       return (
                         <div key={b.id} className="ss-row" style={{color:'#2d5a8e',fontStyle:'italic'}}>
@@ -17071,7 +16934,8 @@ ${anyDepr ? '<div class="foot">Net = stated Value × (1 − lender Depreciation 
                     <div className="ss-subtotal"><span>Total business equity share</span><span>{fmt(bizEquityShare)}</span></div>
                   </div>
                 )}
-                <div className="ss-total green-total"><span>TOTAL ASSETS</span><span>{fmt(assetSum + bizEquityShare)}</span></div>
+                {linkedEntityVal !== 0 && <div className="ss-row"><span>Investment in related entities</span><span>{fmt(linkedEntityVal)}</span></div>}
+                 <div className="ss-total green-total"><span>TOTAL ASSETS</span><span>{fmt(totalAssets)}</span></div>
               </div>
               <div>
                 <h3 className="col-head liab-head">LIABILITIES</h3>
@@ -17091,20 +16955,20 @@ ${anyDepr ? '<div class="foot">Net = stated Value × (1 − lender Depreciation 
                     {nn(data.liabOther2Amt) > 0 && <div className="ss-row"><span>{data.liabOther2Desc || 'Other'}</span><span>{fmt(data.liabOther2Amt)}</span></div>}
                   </div>
                 )}
-                <div className="ss-total red-total"><span>TOTAL LIABILITIES</span><span>{fmt(liabSum)}</span></div>
+                <div className="ss-total red-total"><span>TOTAL LIABILITIES</span><span>{fmt(totalLiabilities)}</span></div>
                 <div className="net-section">
                   {bizEquityShare !== 0 && (
                     <div className="net-row" style={{color:'#2d5a8e'}}>
                       <span>Business equity share (included in assets)</span><span>{fmt(bizEquityShare)}</span>
                     </div>
                   )}
-                  <div className="net-row nw"><span>NET WORTH</span><span className={(nw + bizEquityShare) >= 0 ? "green" : "red"}>{fmt(nw + bizEquityShare)}</span></div>
-                  <div className="net-row"><span>Debt-to-Asset Ratio</span><span>{(assetSum + bizEquityShare) > 0 ? ((liabSum/(assetSum + bizEquityShare))*100).toFixed(1)+"%" : "—"}</span></div>
+                  <div className="net-row nw"><span>NET WORTH</span><span className={netWorth >= 0 ? "green" : "red"}>{fmt(netWorth)}</span></div>
+                  <div className="net-row"><span>Debt-to-Asset Ratio</span><span>{totalAssets > 0 ? ((totalLiabilities/totalAssets)*100).toFixed(1)+"%" : "—"}</span></div>
                   {annualTot > 0 && (
                     <div className="net-row"><span>Combined Annual Income</span><span>{fmt(annualTot)}</span></div>
                   )}
-                  {liabSum > 0 && annualTot > 0 && (
-                    <div className="net-row"><span>Debt-to-Income</span><span>{((liabSum/annualTot)).toFixed(2) + 'x'}</span></div>
+                  {totalLiabilities > 0 && annualTot > 0 && (
+                    <div className="net-row"><span>Debt-to-Income</span><span>{((totalLiabilities/annualTot)).toFixed(2) + 'x'}</span></div>
                   )}
                 </div>
               </div>
