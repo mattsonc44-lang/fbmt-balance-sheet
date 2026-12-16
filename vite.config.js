@@ -5,7 +5,9 @@ export default defineConfig({
   plugins: [
     react(),
     VitePWA({
-      registerType: 'autoUpdate',
+      // 'prompt': a new version waits until the user clicks Update in the
+      // banner (see src/main.jsx). 'autoUpdate' reloaded open tabs mid-edit.
+      registerType: 'prompt',
       includeAssets: ['favicon.ico', 'icons/*.png'],
       manifest: {
         name: 'FBMT Agricultural Balance Sheet',
@@ -24,8 +26,6 @@ export default defineConfig({
         ]
       },
       workbox: {
-        skipWaiting: true,
-        clientsClaim: true,
         globPatterns: ['**/*.{js,css,ico,png,svg}'],
         navigateFallback: null,
         globIgnores: ['**/index.html'],
