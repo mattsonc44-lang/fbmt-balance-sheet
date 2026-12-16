@@ -55,6 +55,11 @@ export const handler = async (event) => {
       },
     ],
   };
+  // Lower effort keeps each price-check batch quick enough to finish inside
+  // the function time limit. Only the known levels are passed through.
+  if (['low', 'medium', 'high'].includes(payload.effort)) {
+    requestBody.output_config = { effort: payload.effort };
+  }
 
   try {
     const resp = await fetch('https://api.anthropic.com/v1/messages', {
