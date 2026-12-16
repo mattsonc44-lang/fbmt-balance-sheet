@@ -9276,7 +9276,14 @@ Question: ${q}`,
         const origParts = originalKey.slice(STORAGE_PREFIX.length).split(':');
         const origDate  = origParts[origParts.length - 1]; // last segment is date
         const dateUnchanged = origDate === data.asOfDate;
-        if (dateUnchanged) {
+        // Never delete a sheet without asking: if originalKey is ever stale
+        // (it once was after accepting a customer submission) a silent
+        // delete removes some other client's sheet.
+        const origName = origParts.slice(0, -1).join(':').replace(/_/g, ' ');
+        if (dateUnchanged && window.confirm(
+          `You renamed this sheet from "${origName}" to "${data.clientName}".\n\n` +
+          `Remove the old sheet saved under "${origName}" (${origDate})?\n\n` +
+          `OK = remove it (rename).  Cancel = keep both sheets.`)) {
           try { await storage.delete(originalKey); } catch {}
         }
       }
@@ -12277,7 +12284,7 @@ Rules:
     if (!review.customer_draft && !review.original_data) return;
     const d = {...emptyData(),...(review.original_data||{}),...(review.customer_draft||{})};
     d.asOfDate = saveDate || review.as_of_date || new Date().toISOString().slice(0,10);
-    setData(d); setStep(0); setScreen('wizard');
+    setData(d); setOriginalKey(null); setStep(0); setScreen('wizard');
     await markReviewed(review.share_id,'balance_sheet');
   };
 
@@ -12326,6 +12333,7 @@ Rules:
       await storage.set(newKey, JSON.stringify(merged));
       await markReviewed(budgetCompare.share_id, 'budget');
       setData(merged);
+      setOriginalKey(newKey);   // see acceptCustomerBS
       setActiveTab('budget');
       setScreen('wizard'); setStep(0);
       await loadSavedList();
@@ -12378,6 +12386,10 @@ Rules:
       await storage.set(key, JSON.stringify(d));
       await markReviewed(review.share_id, review.type);
       setData(d);
+      // The wizard now shows the sheet just written at `key`. Without this,
+      // originalKey still pointed at whatever sheet was open before, so the
+      // next Save looked like a rename and deleted that other sheet.
+      setOriginalKey(key);
       setBsCompare(null);
       await loadSavedList();
       setScreen('wizard'); setStep(0);
@@ -16787,6 +16799,7 @@ ${anyDepr ? '<div class="foot">Net = stated Value × (1 − lender Depreciation 
           _newImportLenderId: lender_user_id,
         });
         setData(emptyData());
+        setOriginalKey(null);
         setStep(0);
         setScreen('wizard');
         setImportData(null);
@@ -16807,6 +16820,7 @@ ${anyDepr ? '<div class="foot">Net = stated Value × (1 − lender Depreciation 
         // because savedSheets is unavailable to their auth session.
         setCompSheets(Array.isArray(sheetData.comparisonSnapshot) ? sheetData.comparisonSnapshot : []);
         setCaOpenShare(share);
+        setOriginalKey(null);
         setScreen('wizard');
         setStep(0);
       }}
@@ -16841,6 +16855,7 @@ ${anyDepr ? '<div class="foot">Net = stated Value × (1 − lender Depreciation 
       onNewSheet={() => {
         setDashboardClient(null);
         setData({ ...emptyData(), clientName: dashboardClient });
+        setOriginalKey(null);
         setStep(0); setScreen("wizard");
       }}
       onOpenComparison={() => {
