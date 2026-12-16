@@ -88,13 +88,13 @@ fbmt-app/
 │   └── main.jsx          Entry point with PWA registration
 ├── public/
 │   ├── config.js         YOUR SUPABASE CREDENTIALS GO HERE
-│   └── icons/            App icons (add source.png and run generate-icons.js)
+│   └── icons/            App icons (rebuild with scripts/make-icons.py)
 ├── supabase-schema.sql   Run this in Supabase SQL Editor first
 ├── index.html            PWA-ready HTML
 ├── vite.config.js        Build config with PWA plugin
 ├── package.json          Dependencies
 ├── netlify.toml          Netlify deploy config
-├── generate-icons.js     Icon generator (needs: source.png in public/icons/)
+├── scripts/make-icons.py Builds the icons from public/fbmt-login-logo.jpg
 └── README.md             This file
 ```
 "# fbmt-balance-sheet" 
