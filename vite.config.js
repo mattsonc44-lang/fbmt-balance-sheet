@@ -49,6 +49,10 @@ export default defineConfig({
     })
   ],
   build: {
-    minify: false
+    // Minified (Vite's default) so phones download far less. 'hidden'
+    // source maps are written next to the bundle but not linked from it:
+    // browsers don't fetch them, and they can turn a minified error stack
+    // trace back into real file/line numbers when debugging.
+    sourcemap: 'hidden'
   }
 })
