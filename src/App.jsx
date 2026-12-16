@@ -2,7 +2,6 @@ import React, { useState, useEffect, useRef, useCallback } from "react";
 import { numVal, shareOf, marketLineValue, breedingLineValue, reLineValue, depVal, pfsOwnershipPct, linkedEntitiesValue, computeBalanceTotals } from "./balanceTotals.js";
 import { INSP_CONDITIONS, INSP_WATER_COND, inspUid, ISH, ITH, IGOLD, iCS, iFmt$, devPct, devStyle, devBadge, ILBL, ITHS, ITDS, ICP, ICard, iInp, iTa } from "./inspectionUi.js";
 import { DEFAULT_EXPENSE_LIST, loadExpenseListLocal, loadExpenseList } from "./expenseList.js";
-import { CustomerInspectForm, BalanceSheetShareRouter, CustomerBudgetForm } from "./CustomerForms.jsx";
 
 const FBMT_CSS_B64 = [
   "KiwqOjpiZWZvcmUsKjo6YWZ0ZXJ7Ym94LXNpemluZzpib3JkZXItYm94O21hcmdpbjowO3BhZGRpbmc6",
@@ -8138,14 +8137,8 @@ export default function BalanceSheet() {
   const [step, setStep] = useState(0);
   const [screen, setScreen] = useState("home");
 
-  // ── Route customer links ─────────────────────────────────────────────────────
-  const _params = new URLSearchParams(window.location.search);
-  const _inspId = _params.get('id');
-  const _bsId   = _params.get('bs');
-  const _budId  = _params.get('budget');
-  if (_inspId) return <CustomerInspectForm shareId={_inspId} />;
-  if (_bsId)   return <BalanceSheetShareRouter shareId={_bsId} />;
-  if (_budId)  return <CustomerBudgetForm shareId={_budId} />;
+  // Customer links (?id= / ?bs= / ?budget=) never reach this component:
+  // src/main.jsx sends them to CustomerForms.jsx without loading this file.
   const [session, setSession] = useState(currentSession);
   const [profile, setProfile] = useState(null);
   // Mirror profile into the module-level `currentProfile` so storage.set

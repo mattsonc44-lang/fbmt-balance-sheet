@@ -1827,4 +1827,22 @@ function CustomerBudgetForm({shareId}) {
   );
 }
 
+// Which customer form a share link opens. Same order as before the split:
+// ?id= inspection, ?bs= balance sheet (ag or PFS), ?budget= budget.
+export function customerLinkFrom(search) {
+  const params = new URLSearchParams(search);
+  if (params.get('id'))     return { kind: 'inspection', shareId: params.get('id') };
+  if (params.get('bs'))     return { kind: 'balance_sheet', shareId: params.get('bs') };
+  if (params.get('budget')) return { kind: 'budget', shareId: params.get('budget') };
+  return null;
+}
+
+export default function CustomerLinkApp() {
+  const link = customerLinkFrom(window.location.search);
+  if (!link) return null;
+  if (link.kind === 'inspection')    return <CustomerInspectForm shareId={link.shareId} />;
+  if (link.kind === 'balance_sheet') return <BalanceSheetShareRouter shareId={link.shareId} />;
+  return <CustomerBudgetForm shareId={link.shareId} />;
+}
+
 export { CustomerInspectForm, BalanceSheetShareRouter, CustomerBudgetForm };
