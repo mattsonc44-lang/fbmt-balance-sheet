@@ -458,6 +458,165 @@ function saveFeatureFlags(flags) {
 }
 
 const numVal = v => Number(String(v||"").replace(/[^0-9.-]/g,""))||0;
+
+// ── Equipment / vehicle price check helpers ────────────────────────────────
+// Results are stored by row position, so each one also records which piece it
+// was for. If rows are deleted, reordered or edited, a result whose piece no
+// longer matches is ignored instead of showing on the wrong row.
+const priceCheckKey = r => [r?.year, r?.make, r?.size, r?.vin]
+  .map(x => String(x || '').trim().toLowerCase()).join('|');
+
+// Status always comes from the numbers, against the row's CURRENT value, so
+// editing a value after the check updates the flag. Same rule as the prompt:
+// within 15% of the range counts as ok.
+const priceCheckStatus = (value, chk) => {
+  if (chk.status === 'error') return 'error';
+  const lo = Number(chk.low) || 0, hi = Number(chk.high) || 0;
+  if (!lo || !hi || !value) return 'unknown';
+  if (value > hi * 1.15) return 'high';
+  if (value < lo * 0.85) return 'low';
+  return 'ok';
+};
+
+const priceCheckFor = (checks, row, i) => {
+  const chk = checks && checks[i];
+  if (!chk || !row) return null;
+  if (chk.key && chk.key !== priceCheckKey(row)) return null;
+  return { ...chk, status: priceCheckStatus(numVal(row.value), chk) };
+};
+
+const priceCheckCounts = (checks, rows) => {
+  const c = { ok: 0, flagged: 0, unknown: 0, error: 0, any: false };
+  (rows || []).forEach((r, i) => {
+    const chk = priceCheckFor(checks, r, i);
+    if (!chk) return;
+    c.any = true;
+    if (chk.status === 'ok') c.ok++;
+    else if (chk.status === 'high' || chk.status === 'low') c.flagged++;
+    else if (chk.status === 'error') c.error++;
+    else c.unknown++;
+  });
+  return c;
+};
+
+// Finds the {"items":[...]} object in the model's answer. Web search answers
+// come back as several text blocks (split around citations), so the caller
+// joins them with no separator; this then scans for a balanced object rather
+// than trusting a greedy regex.
+const extractPriceCheckItems = (text) => {
+  const s = String(text || '').replace(/```(?:json)?/g, '');
+  const starts = [];
+  const re = /\{\s*"items"\s*:/g;
+  let m;
+  while ((m = re.exec(s))) starts.push(m.index);
+  for (const st of starts.reverse()) {
+    let depth = 0, inStr = false, esc = false;
+    for (let j = st; j < s.length; j++) {
+      const c = s[j];
+      if (inStr) {
+        if (esc) esc = false;
+        else if (c === '\\') esc = true;
+        else if (c === '"') inStr = false;
+        continue;
+      }
+      if (c === '"') inStr = true;
+      else if (c === '{') depth++;
+      else if (c === '}' && --depth === 0) {
+        try {
+          const p = JSON.parse(s.slice(st, j + 1));
+          if (Array.isArray(p.items)) return p.items;
+        } catch {}
+        break;
+      }
+    }
+  }
+  return null;
+};
+
+const normalizePriceCheckItem = (it) => {
+  let low = numVal(it.low), high = numVal(it.high);
+  if (low && high && low > high) [low, high] = [high, low];
+  const url = typeof it.source_url === 'string' && /^https?:\/\//i.test(it.source_url.trim()) ? it.source_url.trim() : null;
+  return {
+    status: ['ok', 'high', 'low', 'unknown'].includes(it.status) ? it.status : 'unknown',
+    low, high,
+    note: typeof it.note === 'string' ? it.note.slice(0, 400) : '',
+    source_url: url,
+    source_name: url && typeof it.source_name === 'string' ? it.source_name.slice(0, 60) : null,
+  };
+};
+
+// Runs the check in small batches (each call has to finish inside the
+// function time limit), a few at a time. Anything a batch didn't answer —
+// timeout, cut-off or unreadable reply, or an item the model skipped — is
+// retried once on its own. Returns results by row index plus the rows that
+// still failed, so the caller can say so instead of dropping them silently.
+const runPriceCheckBatches = async ({ items, line, buildPrompt, system, authToken, batchSize = 4, concurrency = 3 }) => {
+  const byIdx = {};
+  let lastError = '';
+  const call = async (batch) => {
+    const r = await fetch('/.netlify/functions/analyze-search', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + (authToken || '') },
+      body: JSON.stringify({
+        model: 'claude-haiku-5-5',
+        max_tokens: 6000,
+        effort: 'low',
+        max_searches: batch.length + 2,
+        system,
+        messages: [{ role: 'user', content: buildPrompt(batch.map(line).join('\n')) }],
+      }),
+    });
+    if (!r.ok) {
+      const t = await r.text().catch(() => '');
+      let msg = '';
+      try { msg = JSON.parse(t).error; msg = typeof msg === 'string' ? msg : (msg && msg.message) || ''; } catch { msg = t; }
+      throw new Error('server returned ' + r.status + (msg ? ' (' + String(msg).slice(0, 120) + ')' : ''));
+    }
+    const json = await r.json();
+    const text = (json.content || []).filter(b => b.type === 'text').map(b => b.text).join('');
+    const parsed = extractPriceCheckItems(text);
+    if (!parsed) {
+      throw new Error(json.stop_reason === 'max_tokens' ? 'answer was cut off'
+        : json.stop_reason === 'pause_turn' ? 'search ran too long'
+        : 'no usable answer');
+    }
+    const want = new Set(batch.map(x => x._i));
+    parsed.forEach(it => {
+      const idx = Number(it && it.index);
+      if (want.has(idx)) byIdx[idx] = normalizePriceCheckItem(it);
+    });
+    if (batch.some(x => !byIdx[x._i])) lastError = lastError || 'some items were skipped';
+  };
+  const attempt = async (batch) => {
+    try { await call(batch); } catch (e) { lastError = (e && e.message) || String(e); }
+  };
+  const pool = async (jobs, n) => {
+    let next = 0;
+    const worker = async () => { while (next < jobs.length) await attempt(jobs[next++]); };
+    await Promise.all(Array.from({ length: Math.min(n, jobs.length) }, worker));
+  };
+  const batches = [];
+  for (let i = 0; i < items.length; i += batchSize) batches.push(items.slice(i, i + batchSize));
+  await pool(batches, concurrency);
+  const missing = items.filter(x => !byIdx[x._i]);
+  if (missing.length) await pool(missing.map(x => [x]), 4);
+  const failed = items.filter(x => !byIdx[x._i]);
+  return { byIdx, failed, lastError };
+};
+
+// Turns batch output into what is stored on the sheet: every checked row
+// gets a result tagged with its key; rows that still failed are marked so
+// the lender can see which ones to re-run.
+const finishPriceCheck = (items, byIdx) => {
+  const out = {};
+  items.forEach(r => {
+    out[r._i] = byIdx[r._i]
+      ? { ...byIdx[r._i], key: priceCheckKey(r) }
+      : { status: 'error', low: 0, high: 0, note: 'Could not be checked. Run the check again.', key: priceCheckKey(r) };
+  });
+  return out;
+};
 const fmt = v => { const n = numVal(v); return n ? "$"+n.toLocaleString("en-US",{maximumFractionDigits:0}) : ""; };
 
 // ── Data-quality validation ────────────────────────────────────────────────────
@@ -10190,6 +10349,7 @@ export default function BalanceSheet() {
       .mach-pricecheck-detail.high { border-left-color: #b91c1c; background: #fef2f2; }
       .mach-pricecheck-detail.low  { border-left-color: #92400e; background: #fffbeb; }
       .mach-pricecheck-detail.unknown { border-left-color: #6b7280; background: #f3f4f6; }
+      .mach-pricecheck-detail.error { border-left-color: #b91c1c; background: #fef2f2; }
 
       /* Sidebar — cleaner rows, subtle active state */
       .sidebar-section-label { color: #9ca3af !important; font-size: 10px !important; letter-spacing: .4px !important; padding: 4px 8px !important; }
@@ -10445,165 +10605,45 @@ export default function BalanceSheet() {
       .filter(r => r.year && r.make && numVal(r.value) > 0);
     if (!items.length) { alert('Add machinery with year, make/model, and value first.'); return; }
     setMachPriceCheckLoading(true);
-    const prompt =
+    const buildPrompt = (list) =>
 `You are an agricultural equipment appraiser. For each piece of farm equipment below, SEARCH THE WEB for recent (last 12 months) auction results and dealer-listing prices from sources like TractorHouse, MachineryPete, Fastline, IronPlanet, Rouse, Purple Wave, and manufacturer-dealer sites. Build a current-market VALUE range (used, retail) for each piece. Then compare the owner's declared value to that range and flag any that look off.
 
 Return STRICT JSON ONLY as the final text block (no markdown fences, no commentary):
 {"items":[{"index":<number>,"status":"ok"|"high"|"low"|"unknown","low":<number>,"high":<number>,"note":"<one short sentence>","source_url":"<primary comp page URL>","source_name":"<human label e.g. TractorHouse>"}]}
 
 Rules:
+- Return one entry for EVERY piece in the list, using the number at the start of its line as "index".
 - Use the web_search tool for each distinct piece — one search is fine if the result page has multiple comps.
 - status "ok": declared value falls within your estimated range
 - status "high": declared value is >15% above the top of your range
 - status "low":  declared value is >15% below the bottom of your range
-- status "unknown": search returned no useful comps for this exact year/make/model
+- status "unknown": search returned no useful comps for this exact year/make/model (set low and high to 0)
 - low/high are USD numbers (no commas / no $)
 - note: brief one-sentence rationale (e.g. "TractorHouse listings on 2018 JD 8320R run $160k–$215k")
 - source_url: the single most useful comp page you cited — full https:// URL. Omit or set null if you used no live source.
 - source_name: short label for the host (TractorHouse, MachineryPete, Fastline, IronPlanet, Rouse, Purple Wave, etc.).
 
 Equipment list:
-${items.map((r,k) => `${r._i}. ${r.year} ${r.make} ${r.size||''} ${r.condition?'('+r.condition+')':''} — declared $${numVal(r.value).toLocaleString()}`).join('\n')}`;
-
-    // Batch items into small groups so each analyze-search call stays well
-    // under Netlify's function timeout. Large machinery lists used to run
-    // as a single call with 15+ web searches and routinely hit 30s+ which
-    // the platform aborts. 4 items per batch × ~15s each works reliably.
-    const batchSize = 4;
-    const batches = [];
-    for (let i = 0; i < items.length; i += batchSize) batches.push(items.slice(i, i + batchSize));
+${list}`;
+    const line = r => `${r._i}. ${r.year} ${r.make} ${r.size||''} ${r.condition?'('+r.condition+')':''} — declared $${numVal(r.value).toLocaleString()}`;
     try {
-      const runBatch = async (batch) => {
-        const batchPrompt = prompt.replace(
-          /Equipment list:[\s\S]*$/,
-          'Equipment list:\n' + batch.map(r => `${r._i}. ${r.year} ${r.make} ${r.size||''} ${r.condition?'('+r.condition+')':''} — declared $${numVal(r.value).toLocaleString()}`).join('\n')
-        );
-        const r = await fetch('/.netlify/functions/analyze-search', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + (currentSession?.access_token || window.__currentAccessToken || '') },
-          body: JSON.stringify({
-            model: 'claude-haiku-5-5',
-            max_tokens: 2500,
-            max_searches: batch.length + 2,
-            system: 'You are a conservative, numerate agricultural equipment appraiser. Use the web_search tool to pull real recent-sale comps before answering. Cite the source in your note. Return STRICT JSON as your final response block.',
-            messages: [{ role:'user', content: batchPrompt }],
-          }),
-        });
-        return r;
-      };
-      // Fire batches in parallel. One batch failing shouldn't kill the rest.
-      const results = await Promise.allSettled(batches.map(runBatch));
-      const firstBad = results.find(x => x.status === 'fulfilled' && !x.value.ok);
-      // Parse every successful response and merge byIdx.
-      const mergedByIdx = {};
-      for (const r of results) {
-        if (r.status !== 'fulfilled' || !r.value.ok) continue;
-        try {
-          const json = await r.value.json();
-          const text = (json.content||[]).filter(b=>b.type==='text').map(b=>b.text).join('\n');
-          const m = text.match(/\{[\s\S]*"items"[\s\S]*\}/);
-          const raw = m ? m[0] : text.replace(/```json|```/g,'').trim();
-          const parsed = JSON.parse(raw);
-          (parsed.items||[]).forEach(it => { if (typeof it.index === 'number') mergedByIdx[it.index] = it; });
-        } catch {}
-      }
-      if (Object.keys(mergedByIdx).length === 0 && firstBad) {
-        const errBody = await firstBad.value.text().catch(()=>'');
-        throw new Error('Server returned ' + firstBad.value.status + ': ' + errBody.slice(0,200));
-      }
-      // Replace the single-call path below by stuffing mergedByIdx in and
-      // continuing straight to the sanity-check stage.
-      {
-        const byIdx = mergedByIdx;
-        items.forEach(r => {
-          const chk = byIdx[r._i];
-          if (!chk) return;
-          const v = numVal(r.value);
-          const lo = Number(chk.low) || 0;
-          const hi = Number(chk.high) || 0;
-          if (!v || !lo || !hi) return;
-          if (v >= lo && v <= hi) chk.status = 'ok';
-          else if (v > hi * 1.15) chk.status = 'high';
-          else if (v < lo * 0.85) chk.status = 'low';
-          else chk.status = 'ok';
-        });
-        setMachPriceCheck(byIdx);
-        setData(d => ({ ...d, machPriceCheck: byIdx, _machPriceCheckAt: new Date().toISOString() }));
-        setMachPriceCheckLoading(false);
-        return;
-      }
-      // (legacy single-call path — retained below for the 404 fallback)
-      const resp = await fetch('/.netlify/functions/analyze-search', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + (currentSession?.access_token || window.__currentAccessToken || '') },
-        body: JSON.stringify({
-          model: 'claude-haiku-5-5',
-          max_tokens: 4000,
-          max_searches: Math.max(10, items.length + 2),
-          system: 'You are a conservative, numerate agricultural equipment appraiser. Use the web_search tool to pull real recent-sale comps before answering. Cite the source in your note. Return STRICT JSON as your final response block.',
-          messages: [{ role:'user', content: prompt }],
-        }),
+      const { byIdx, failed, lastError } = await runPriceCheckBatches({
+        items, line, buildPrompt,
+        system: 'You are a conservative, numerate agricultural equipment appraiser. Use the web_search tool to pull real recent-sale comps before answering. Cite the source in your note. Return STRICT JSON as your final response block.',
+        authToken: currentSession?.access_token || window.__currentAccessToken || '',
       });
-      if (!resp.ok) {
-        const errBody = await resp.text();
-        // Fallback: if analyze-search isn't deployed yet, fall back to the non-search version.
-        if (resp.status === 404) {
-          const fb = await fetch('/.netlify/functions/analyze', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + (currentSession?.access_token || window.__currentAccessToken || '') },
-            body: JSON.stringify({
-              model: 'claude-haiku-5-5',
-              max_tokens: 2000,
-              system: 'You are a conservative agricultural equipment appraiser. Estimate from training data (no live web). Return STRICT JSON.',
-              messages: [{ role:'user', content: prompt + '\n\n(No web search available — estimate from your training data.)' }],
-            }),
-          });
-          if (!fb.ok) throw new Error('Fallback also failed: ' + (await fb.text()).slice(0, 200));
-          const json = await fb.json();
-          const text = json.content?.filter(b=>b.type==='text').map(b=>b.text).join('') || '';
-          const clean = text.replace(/```json|```/g, '').trim();
-          const parsed = JSON.parse(clean);
-          const byIdx = {};
-          (parsed.items||[]).forEach(it => { if (typeof it.index === 'number') byIdx[it.index] = {...it, note: (it.note||'') + ' (estimate — no live web search)'}; });
-          setMachPriceCheck(byIdx);
-          setData(d => ({ ...d, machPriceCheck: byIdx, _machPriceCheckAt: new Date().toISOString() }));
-          setMachPriceCheckLoading(false);
-          return;
+      if (failed.length === items.length) {
+        // Nothing came back: keep whatever results the sheet already had.
+        alert('Price check failed: ' + (lastError || 'no results') + '. Your earlier results were kept.');
+      } else {
+        const results = finishPriceCheck(items, byIdx);
+        setMachPriceCheck(results);
+        // Persist on the sheet so the check sticks between opens/saves.
+        setData(d => ({ ...d, machPriceCheck: results, _machPriceCheckAt: new Date().toISOString() }));
+        if (failed.length) {
+          alert(`${failed.length} of ${items.length} pieces could not be checked (${lastError || 'no answer'}). They're marked "check failed". Run the check again to retry them.`);
         }
-        throw new Error('Server returned ' + resp.status + ': ' + errBody.slice(0, 200));
       }
-      const json = await resp.json();
-      // Response content may contain multiple blocks: web_search_tool_use,
-      // web_search_tool_result, and finally one or more text blocks. Grab
-      // every text block and concatenate to find the JSON payload.
-      const text = (json.content||[]).filter(b=>b.type==='text').map(b=>b.text).join('\n');
-      // Pull the JSON object out — model may wrap in prose or fences.
-      const match = text.match(/\{[\s\S]*"items"[\s\S]*\}/);
-      const raw = match ? match[0] : text.replace(/```json|```/g, '').trim();
-      const parsed = JSON.parse(raw);
-      const byIdx = {};
-      (parsed.items||[]).forEach(it => { if (typeof it.index === 'number') byIdx[it.index] = it; });
-      // Sanity check the model's status against the numbers it returned.
-      // It regularly flags items as "high" even when the declared value
-      // falls inside its own low/high range — override to "ok" in that
-      // case. Same for "low" false positives.
-      items.forEach(r => {
-        const chk = byIdx[r._i];
-        if (!chk) return;
-        const v = numVal(r.value);
-        const lo = Number(chk.low) || 0;
-        const hi = Number(chk.high) || 0;
-        if (!v || !lo || !hi) return;
-        if (v >= lo && v <= hi) chk.status = 'ok';
-        else if (v > hi * 1.15) chk.status = 'high';
-        else if (v < lo * 0.85) chk.status = 'low';
-        else chk.status = 'ok';
-      });
-      setMachPriceCheck(byIdx);
-      // Persist on the sheet so the check sticks between opens/saves — only
-      // the sheet the lender ran it on gets the results. Timestamped so we
-      // know how fresh the comps are.
-      setData(d => ({ ...d, machPriceCheck: byIdx, _machPriceCheckAt: new Date().toISOString() }));
     } catch (e) {
       alert('Price check failed: ' + (e.message || e));
     }
@@ -10647,7 +10687,8 @@ ${items.map((r,k) => `${r._i}. ${r.year} ${r.make} ${r.size||''} ${r.condition?'
     setVehPriceCheckLoading(true);
     // Decode VINs in parallel — these are free and fast.
     const decoded = await Promise.all(items.map(r => r.vin ? decodeVinNHTSA(r.vin.trim()) : null));
-    const describe = (r, k) => {
+    const descByIdx = {};
+    items.forEach((r, k) => {
       const d = decoded[k];
       const base = `${r.year} ${r.make}`;
       // User-selected fuel wins over the VIN decode (owner knows the actual
@@ -10660,91 +10701,44 @@ ${items.map((r,k) => `${r._i}. ${r.year} ${r.make} ${r.size||''} ${r.condition?'
       const fuel    = r.fuel ? ` ${r.fuel}` : '';
       const mileage = r.mileage ? ` ${Number(r.mileage).toLocaleString()} mi` : '';
       const cond    = r.condition ? ` (${r.condition})` : '';
-      return `${r._i}. ${base}${fuel}${vinExtras ? ' — ' + vinExtras : ''}${mileage}${cond} — declared $${numVal(r.value).toLocaleString()}`;
-    };
-    const prompt =
+      descByIdx[r._i] = `${r._i}. ${base}${fuel}${vinExtras ? ' — ' + vinExtras : ''}${mileage}${cond} — declared $${numVal(r.value).toLocaleString()}`;
+    });
+    const buildPrompt = (list) =>
 `You are a vehicle appraiser. For each vehicle below, SEARCH THE WEB for current (last 6–12 months) listings and auction results from sources like Kelley Blue Book (kbb.com), NADA / J.D. Power (nadaguides.com), Edmunds, CarGurus, AutoTrader, Cars.com, and regional dealer sites. Build a current used-market VALUE range (private-party / clean-retail where available) for each vehicle, taking mileage and condition into account. Then compare the owner's declared value to that range and flag any that look off.
 
 Return STRICT JSON ONLY as the final text block (no markdown fences, no commentary):
 {"items":[{"index":<number>,"status":"ok"|"high"|"low"|"unknown","low":<number>,"high":<number>,"note":"<one short sentence>","source_url":"<primary comp page URL>","source_name":"<human label e.g. KBB>"}]}
 
 Rules:
+- Return one entry for EVERY vehicle in the list, using the number at the start of its line as "index".
 - Use the web_search tool for each distinct vehicle — one search per vehicle is fine if the result page has multiple comps.
 - status "ok": declared value falls within your estimated range
 - status "high": declared value is >15% above the top of your range
 - status "low":  declared value is >15% below the bottom of your range
-- status "unknown": search returned no useful comps for this year/make/model
+- status "unknown": search returned no useful comps for this year/make/model (set low and high to 0)
 - low/high are USD numbers (no commas / no $)
 - note: brief one-sentence rationale and whether the VIN-decoded trim narrowed it down (e.g. "KBB private-party on 2020 F-350 Lariat 6.7L diesel 4x4 at 85k mi runs $52k–$61k")
 - source_url: the single most useful comp page you cited — full https:// URL. Omit or set null if you had no live source.
 - source_name: short label for the host (KBB, NADA / J.D. Power, Edmunds, CarGurus, AutoTrader, Cars.com, dealer name, etc.).
 
 Vehicle list:
-${items.map((r,k) => describe(r,k)).join('\n')}`;
-
+${list}`;
     try {
-      const resp = await fetch('/.netlify/functions/analyze-search', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + (currentSession?.access_token || window.__currentAccessToken || '') },
-        body: JSON.stringify({
-          model: 'claude-haiku-5-5',
-          max_tokens: 4000,
-          max_searches: Math.max(10, items.length + 2),
-          system: 'You are a conservative, numerate vehicle appraiser. Use the web_search tool to pull real recent comps before answering. Cite the source in your note. Return STRICT JSON as your final response block.',
-          messages: [{ role:'user', content: prompt }],
-        }),
+      const { byIdx, failed, lastError } = await runPriceCheckBatches({
+        items, line: r => descByIdx[r._i], buildPrompt,
+        system: 'You are a conservative, numerate vehicle appraiser. Use the web_search tool to pull real recent comps before answering. Cite the source in your note. Return STRICT JSON as your final response block.',
+        authToken: currentSession?.access_token || window.__currentAccessToken || '',
       });
-      if (!resp.ok) {
-        const errBody = await resp.text();
-        if (resp.status === 404) {
-          // Fallback: no live web search.
-          const fb = await fetch('/.netlify/functions/analyze', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + (currentSession?.access_token || window.__currentAccessToken || '') },
-            body: JSON.stringify({
-              model: 'claude-haiku-5-5',
-              max_tokens: 2000,
-              system: 'You are a conservative vehicle appraiser. Estimate from training data (no live web). Return STRICT JSON.',
-              messages: [{ role:'user', content: prompt + '\n\n(No web search available — estimate from your training data.)' }],
-            }),
-          });
-          if (!fb.ok) throw new Error('Fallback also failed: ' + (await fb.text()).slice(0, 200));
-          const json = await fb.json();
-          const text = json.content?.filter(b=>b.type==='text').map(b=>b.text).join('') || '';
-          const clean = text.replace(/```json|```/g, '').trim();
-          const parsed = JSON.parse(clean);
-          const byIdx = {};
-          (parsed.items||[]).forEach(it => { if (typeof it.index === 'number') byIdx[it.index] = {...it, note: (it.note||'') + ' (estimate — no live web search)'}; });
-          setVehPriceCheck(byIdx);
-          setData(d => ({ ...d, vehPriceCheck: byIdx, _vehPriceCheckAt: new Date().toISOString() }));
-          setVehPriceCheckLoading(false);
-          return;
+      if (failed.length === items.length) {
+        alert('Vehicle price check failed: ' + (lastError || 'no results') + '. Your earlier results were kept.');
+      } else {
+        const results = finishPriceCheck(items, byIdx);
+        setVehPriceCheck(results);
+        setData(d => ({ ...d, vehPriceCheck: results, _vehPriceCheckAt: new Date().toISOString() }));
+        if (failed.length) {
+          alert(`${failed.length} of ${items.length} vehicles could not be checked (${lastError || 'no answer'}). They're marked "check failed". Run the check again to retry them.`);
         }
-        throw new Error('Server returned ' + resp.status + ': ' + errBody.slice(0, 200));
       }
-      const json = await resp.json();
-      const text = (json.content||[]).filter(b=>b.type==='text').map(b=>b.text).join('\n');
-      const match = text.match(/\{[\s\S]*"items"[\s\S]*\}/);
-      const raw = match ? match[0] : text.replace(/```json|```/g, '').trim();
-      const parsed = JSON.parse(raw);
-      const byIdx = {};
-      (parsed.items||[]).forEach(it => { if (typeof it.index === 'number') byIdx[it.index] = it; });
-      // Same sanity-check as machinery — correct status when declared value
-      // is inside the returned range.
-      items.forEach(r => {
-        const chk = byIdx[r._i];
-        if (!chk) return;
-        const v = numVal(r.value);
-        const lo = Number(chk.low) || 0;
-        const hi = Number(chk.high) || 0;
-        if (!v || !lo || !hi) return;
-        if (v >= lo && v <= hi) chk.status = 'ok';
-        else if (v > hi * 1.15) chk.status = 'high';
-        else if (v < lo * 0.85) chk.status = 'low';
-        else chk.status = 'ok';
-      });
-      setVehPriceCheck(byIdx);
-      setData(d => ({ ...d, vehPriceCheck: byIdx, _vehPriceCheckAt: new Date().toISOString() }));
     } catch (e) {
       alert('Vehicle price check failed: ' + (e.message || e));
     }
@@ -15028,7 +15022,7 @@ ${(d.reDebt||[]).filter(r=>r.lienHolder||r.principal).map(r=>{const prinCur=Math
   </tr></thead>
   <tbody>
     ${(d.machinery.length ? d.machinery : [{year:"",make:"",size:"",serial:"",condition:"",value:""}]).map((r,i)=>{
-      const chk = priceCheck && priceCheck[i];
+      const chk = priceCheckFor(priceCheck, r, i);
       let compCell = '';
       if (chk && (chk.low || chk.high)) {
         const color = chk.status === 'ok'   ? '#15803d'
@@ -15042,6 +15036,8 @@ ${(d.reDebt||[]).filter(r=>r.lienHolder||r.principal).map(r=>{const prinCur=Math
         compCell = `<span style="color:${color};font-weight:600">${flag} ${pFmt(chk.low)}–${pFmt(chk.high)}</span>`;
       } else if (chk && chk.status === 'unknown') {
         compCell = `<span style="color:#6b7280">? no comps</span>`;
+      } else if (chk && chk.status === 'error') {
+        compCell = `<span style="color:#6b7280">not checked</span>`;
       }
       return `<tr><td>${r.year||""}</td><td>${r.make||""}</td><td>${r.size||""}</td><td style="font-size:6.5pt">${r.serial||""}</td><td>${r.condition||""}</td><td class="r">${pFmt(r.value)}</td><td class="r" style="font-size:7pt">${compCell}</td></tr>`;
     }).join("")}
@@ -15052,8 +15048,8 @@ ${(() => {
   // Price-check appendix — one row per flagged piece with the source note.
   if (!priceCheck || !Object.keys(priceCheck).length) return '';
   const flagged = (d.machinery||[])
-    .map((r,i) => ({ r, i, chk: priceCheck[i] }))
-    .filter(x => x.chk && (x.chk.note || x.chk.low || x.chk.high));
+    .map((r,i) => ({ r, i, chk: priceCheckFor(priceCheck, r, i) }))
+    .filter(x => x.chk && x.chk.status !== 'error' && (x.chk.note || x.chk.low || x.chk.high));
   if (!flagged.length) return '';
   return `
     <div class="sched-title" style="margin-top:14pt;font-size:9pt">Equipment Value Check — Market Comp Notes</div>
@@ -15895,7 +15891,9 @@ Rules:
     if (!W) { alert('Print window was blocked — allow popups for this site.'); return; }
     const money = v => (v === 0 || v === '0' || v === '' || v == null) ? '$0' : '$' + Math.round(Number(String(v).replace(/[^0-9.-]/g,''))||0).toLocaleString();
     const esc = s => String(s||'').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-    const rows = (data.machinery || []).filter(r => r && (r.year || r.make || r.value));
+    // _oi keeps each row's position in data.machinery: price-check results
+    // are stored by that position, and blank rows are skipped here.
+    const rows = (data.machinery || []).map((r, i) => r && ({ ...r, _oi: i })).filter(r => r && (r.year || r.make || r.value));
     const dOf = r => {
       const v = Number(String(r.value||'').replace(/[^0-9.-]/g,''))||0;
       const d = Math.max(0, Math.min(100, Number(String(r.depreciation||'').replace(/[^0-9.-]/g,''))||0));
@@ -15903,7 +15901,7 @@ Rules:
     };
     const grossTotal = rows.reduce((s,r) => s + dOf(r).gross, 0);
     const netTotal   = rows.reduce((s,r) => s + dOf(r).net,   0);
-    const anyChecks  = Object.keys(machPriceCheck).length > 0;
+    const anyChecks  = priceCheckCounts(machPriceCheck, data.machinery).any;
     // Only show the Depr % + Net columns when at least one row has a non-zero
     // depreciation. Otherwise the printout stays clean and simple.
     const anyDepr    = rows.some(r => dOf(r).pct > 0);
@@ -15951,8 +15949,9 @@ ${(() => {
   }
   if (anyChecks) {
     cols.push({ h:'Comp Range', w:'12%', cls:'r', body: (r,i) => {
-      const chk = machPriceCheck[i];
+      const chk = priceCheckFor(machPriceCheck, r, r._oi);
       if (!chk) return '';
+      if (chk.status === 'error') return `<span class="cp-u">not checked</span>`;
       const clsStatus = chk.status==='ok'?'cp-ok':chk.status==='high'?'cp-high':chk.status==='low'?'cp-low':'cp-u';
       const flag = chk.status==='ok'?'✓':chk.status==='high'?'▲':chk.status==='low'?'▼':'?';
       return (chk.low || chk.high)
@@ -17634,13 +17633,11 @@ ${anyDepr ? '<div class="foot">Net = stated Value × (1 − lender Depreciation 
         <div className="step-content">
           <SecHdr icon="🚗" title="Titled Vehicles Schedule" subtitle="Trucks, pickups, cars, ATVs — anything licensed and titled" />
           <div style={{display:'flex',justifyContent:'flex-end',gap:8,marginBottom:8,flexWrap:'wrap',alignItems:'center'}}>
-            {Object.keys(vehPriceCheck).length > 0 && (
+            {(() => { const c = priceCheckCounts(vehPriceCheck, data.vehicles); return c.any && (
               <span style={{fontSize:11,color:'#6b7280'}}>
-                ✅ {Object.values(vehPriceCheck).filter(x=>x.status==='ok').length} ok ·
-                ⚠ {Object.values(vehPriceCheck).filter(x=>x.status==='high'||x.status==='low').length} flagged ·
-                ❓ {Object.values(vehPriceCheck).filter(x=>x.status==='unknown').length} unknown
+                ✅ {c.ok} ok · ⚠ {c.flagged} flagged · ❓ {c.unknown} unknown{c.error > 0 && <> · <span style={{color:'#b91c1c',fontWeight:700}}>✖ {c.error} check failed</span></>}
               </span>
-            )}
+            ); })()}
             <DeprBulk field="vehicles" label="vehicle" />
             <CollBulk field="vehicles" label="vehicle" />
             <button type="button" onClick={runVehiclePriceCheck}
@@ -17664,7 +17661,7 @@ ${anyDepr ? '<div class="foot">Net = stated Value × (1 − lender Depreciation 
               <span style={{width:32}}></span>
             </div>
             {data.vehicles.map((r,i) => {
-              const chk = vehPriceCheck[i];
+              const chk = priceCheckFor(vehPriceCheck, r, i);
               const _net = depVal(r);
               return (
               <React.Fragment key={i}>
@@ -17730,13 +17727,14 @@ ${anyDepr ? '<div class="foot">Net = stated Value × (1 − lender Depreciation 
                 </button>
                 <button className="remove-btn" onClick={()=>removeRow("vehicles",i)}>x</button>
               </div>
-              {chk && (chk.status === 'high' || chk.status === 'low' || chk.status === 'ok' || chk.status === 'unknown') && (
+              {chk && (chk.status === 'high' || chk.status === 'low' || chk.status === 'ok' || chk.status === 'unknown' || chk.status === 'error') && (
                 <div className={`mach-pricecheck-detail ${chk.status}`}>
                   <strong>{r.year} {r.make}:</strong>{' '}
                   {chk.status === 'ok'      && <span style={{color:'#15803d'}}>✅ Within range (${chk.low?.toLocaleString()}–${chk.high?.toLocaleString()}).</span>}
                   {chk.status === 'high'    && <span style={{color:'#991b1b'}}>⚠ Declared value looks HIGH — comps run ${chk.low?.toLocaleString()}–${chk.high?.toLocaleString()}.</span>}
                   {chk.status === 'low'     && <span style={{color:'#92400e'}}>⚠ Declared value looks LOW — comps run ${chk.low?.toLocaleString()}–${chk.high?.toLocaleString()}.</span>}
                   {chk.status === 'unknown' && <span style={{color:'#6b7280'}}>❓ No reliable comps found.</span>}
+                  {chk.status === 'error'   && <span style={{color:'#b91c1c'}}>✖ Could not be checked this time. Run the check again to retry.</span>}
                   {chk.note && <span style={{color:'#6b7280',marginLeft:6}}>· {chk.note}</span>}
                   {chk.source_url && (
                     <a href={chk.source_url} target="_blank" rel="noopener noreferrer"
@@ -17758,13 +17756,11 @@ ${anyDepr ? '<div class="foot">Net = stated Value × (1 − lender Depreciation 
         <div className="step-content mach-wide">
           <SecHdr icon="⚙" title="Machinery and Equipment Schedule" subtitle="List each piece — total carries to balance sheet automatically" />
           <div style={{display:'flex',justifyContent:'flex-end',gap:8,marginBottom:8,flexWrap:'wrap',alignItems:'center'}}>
-            {Object.keys(machPriceCheck).length > 0 && (
+            {(() => { const c = priceCheckCounts(machPriceCheck, data.machinery); return c.any && (
               <span style={{fontSize:11,color:'#6b7280'}}>
-                ✅ {Object.values(machPriceCheck).filter(x=>x.status==='ok').length} ok ·
-                ⚠ {Object.values(machPriceCheck).filter(x=>x.status==='high'||x.status==='low').length} flagged ·
-                ❓ {Object.values(machPriceCheck).filter(x=>x.status==='unknown').length} unknown
+                ✅ {c.ok} ok · ⚠ {c.flagged} flagged · ❓ {c.unknown} unknown{c.error > 0 && <> · <span style={{color:'#b91c1c',fontWeight:700}}>✖ {c.error} check failed</span></>}
               </span>
-            )}
+            ); })()}
             <DeprBulk field="machinery" label="equipment" />
             <CollBulk field="machinery" label="equipment" />
             <button type="button" onClick={()=>{resetMachImport(); setShowMachImport(true);}}
@@ -17798,13 +17794,14 @@ ${anyDepr ? '<div class="foot">Net = stated Value × (1 − lender Depreciation 
               <span style={{width:32}}></span>
             </div>
             {data.machinery.map((r,i) => {
-              const chk = machPriceCheck[i];
+              const chk = priceCheckFor(machPriceCheck, r, i);
               const flag = chk && (() => {
                 const money = v => '$' + Math.round(Number(v)||0).toLocaleString();
                 if (chk.status === 'ok')     return { bg:'#dcfce7', fg:'#15803d', text:'✓ within range', title:`Est. range ${money(chk.low)}–${money(chk.high)}. ${chk.note||''}` };
                 if (chk.status === 'high')   return { bg:'#fee2e2', fg:'#b91c1c', text:'⚠ above range', title:`Est. range ${money(chk.low)}–${money(chk.high)}. ${chk.note||''}` };
                 if (chk.status === 'low')    return { bg:'#fef3c7', fg:'#92400e', text:'⚠ below range', title:`Est. range ${money(chk.low)}–${money(chk.high)}. ${chk.note||''}` };
                 if (chk.status === 'unknown')return { bg:'#f3f4f6', fg:'#6b7280', text:'? not sure', title: chk.note || 'Not enough info to bracket a range.' };
+                if (chk.status === 'error')  return { bg:'#fee2e2', fg:'#b91c1c', text:'✖ check failed', title: chk.note || 'Could not be checked. Run the check again.' };
                 return null;
               })();
               const money = v => '$' + Math.round(Number(v)||0).toLocaleString();
@@ -17870,11 +17867,13 @@ ${anyDepr ? '<div class="foot">Net = stated Value × (1 − lender Depreciation 
                 </button>
                 <button className="remove-btn" onClick={()=>removeRow("machinery",i)}>x</button>
               </div>
-              {chk && (chk.status === 'high' || chk.status === 'low' || chk.status === 'ok' || chk.status === 'unknown') && (
+              {chk && (chk.status === 'high' || chk.status === 'low' || chk.status === 'ok' || chk.status === 'unknown' || chk.status === 'error') && (
                 <div className={`mach-pricecheck-detail ${chk.status}`}>
                   <strong>{r.year} {r.make}{r.size ? ' · ' + r.size : ''}:</strong>
                   {' '}
-                  {chk.status === 'unknown'
+                  {chk.status === 'error'
+                    ? <span>Could not be checked this time. Run the check again to retry.</span>
+                    : chk.status === 'unknown'
                     ? <span>Not enough info to bracket a range. {chk.note || ''}</span>
                     : <>
                         Declared <strong>{money(r.value)}</strong>
