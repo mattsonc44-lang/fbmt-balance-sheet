@@ -4321,6 +4321,30 @@ const custHeaders = () => ({
 // The server looks up the client name and lender email from the share row
 // itself; it only needs the type and share id. (clientName / lenderEmail are
 // kept in the signature so existing call sites don't change.)
+// Saves fields on a customer share row and throws unless it really saved.
+// fetch() only rejects on network errors, so an HTTP error (401, 500, ...)
+// used to look like success. We also ask PostgREST to count the updated rows
+// (Content-Range: */N): N = 0 means the database accepted the request but
+// changed nothing, e.g. a link that was closed. If the count header isn't
+// available we rely on the HTTP status alone, so a working save is never
+// reported as failed.
+async function patchCustomerShare(table, shareId, patch) {
+  const resp = await fetch(
+    CUST_SUPABASE_URL()+'/rest/v1/'+table+'?share_id=eq.'+encodeURIComponent(shareId),
+    { method:'PATCH', headers:{...custHeaders(),'Prefer':'return=minimal,count=exact'}, body:JSON.stringify(patch) }
+  );
+  if (!resp.ok) {
+    const detail = await resp.text().catch(()=> '');
+    throw new Error('the server returned an error ('+resp.status+')' + (detail ? ': '+detail.slice(0,200) : ''));
+  }
+  const m = /\/(\d+)\s*$/.exec(resp.headers.get('content-range') || '');
+  if (m && Number(m[1]) === 0) {
+    throw new Error('this link is no longer accepting changes. Please contact your lender.');
+  }
+}
+
+const CUST_SAVE_FAIL_HINT = 'Your changes are still on this screen. Check your internet connection and try again.';
+
 async function notifySubmission(type, clientName, shareId, lenderEmail) {
   try {
     await fetch('/.netlify/functions/notify-submission', {
@@ -4471,6 +4495,7 @@ function CustomerPfsForm({ shareId }) {
   const [shareRow, setShareRow] = React.useState(null);
   const [data, setData] = React.useState(null);
   const [saving, setSaving] = React.useState(false);
+  const [saveError, setSaveError] = React.useState('');
   const [submitting, setSubmitting] = React.useState(false);
   const n = v => Number(String(v||'').replace(/[^0-9.-]/g,''))||0;
   const fmt = v => '$' + Math.round(n(v)).toLocaleString();
@@ -4498,10 +4523,10 @@ function CustomerPfsForm({ shareId }) {
   const saveDraft = async (d) => {
     try {
       setSaving(true);
-      await fetch(CUST_SUPABASE_URL()+'/rest/v1/balance_sheet_shares?share_id=eq.'+shareId, {
-        method:'PATCH', headers:{...custHeaders(),'Content-Type':'application/json','Prefer':'return=minimal'},
-        body: JSON.stringify({ customer_draft: d }),
-      });
+      await patchCustomerShare('balance_sheet_shares', shareId, { customer_draft: d });
+      setSaveError('');
+    } catch (e) {
+      setSaveError('Not saved: ' + (e.message||e));
     } finally { setSaving(false); }
   };
   const bump = (patch) => {
@@ -4522,13 +4547,11 @@ function CustomerPfsForm({ shareId }) {
   const submitForm = async () => {
     if (!window.confirm('Submit this Personal Financial Statement to your lender? You can no longer edit after submission.')) return;
     setSubmitting(true);
+    if (saveTimer.current) clearTimeout(saveTimer.current);
     try {
-      await fetch(CUST_SUPABASE_URL()+'/rest/v1/balance_sheet_shares?share_id=eq.'+shareId, {
-        method:'PATCH', headers:{...custHeaders(),'Content-Type':'application/json','Prefer':'return=minimal'},
-        body: JSON.stringify({ customer_draft: data, status: 'submitted', submitted_at: new Date().toISOString() }),
-      });
+      await patchCustomerShare('balance_sheet_shares', shareId, { customer_draft: data, status: 'submitted', submitted_at: new Date().toISOString() });
       setStage('done');
-    } catch (e) { alert('Submit failed: ' + (e.message||e)); }
+    } catch (e) { alert('Your statement was NOT submitted: ' + (e.message||e) + '\n\n' + CUST_SAVE_FAIL_HINT); }
     finally { setSubmitting(false); }
   };
 
@@ -4659,6 +4682,7 @@ function CustomerPfsForm({ shareId }) {
           <div style={{fontSize:'.82rem',color:'#555',marginTop:4}}>
             Please fill in each section as completely as you can. Save is automatic as you type. When you're done, click <strong>Submit</strong> at the bottom.
             {saving && <span style={{marginLeft:10,color:'#2d5a8e',fontSize:'.72rem'}}>Saving…</span>}
+            {!saving && saveError && <span style={{marginLeft:10,color:'#b91c1c',fontSize:'.72rem',fontWeight:700}}>⚠ {saveError}</span>}
           </div>
         </div>
 
@@ -4728,6 +4752,7 @@ function CustomerPfsForm({ shareId }) {
         </Sec>
 
         <div style={{display:'flex',justifyContent:'flex-end',gap:10,marginTop:16,marginBottom:40}}>
+          {!saving && saveError && <span style={{alignSelf:'center',color:'#b91c1c',fontSize:'.8rem',fontWeight:700}}>⚠ {saveError}</span>}
           <button onClick={() => saveDraft(data)} disabled={saving}
             style={{background:'white',color:'#2d5a8e',border:'1px solid #2d5a8e',borderRadius:6,padding:'10px 18px',fontWeight:700,fontSize:'.9rem',cursor:'pointer'}}>
             Save draft
@@ -4748,6 +4773,7 @@ function CustomerBalanceSheetForm({shareId}) {
   const [shareRow,setShareRow]=React.useState(null);
   const [data,setData]=React.useState(null);
   const [saving,setSaving]=React.useState(false);
+  const [saveError,setSaveError]=React.useState('');
   const [submitting,setSubmitting]=React.useState(false);
   const [activeTab,setActiveTab]=React.useState('bs'); // 'bs' | 'budget'
   // Budget tab state (only shown when budgetIncluded)
@@ -4849,11 +4875,9 @@ function CustomerBalanceSheetForm({shareId}) {
       const draft = shareRow.original_data?.budgetIncluded
         ? {...d, budgetData:{budgetCrops,budgetLivestock,budgetMisc,budgetExpenses}}
         : d;
-      await fetch(CUST_SUPABASE_URL()+'/rest/v1/balance_sheet_shares?share_id=eq.'+shareId,{
-        method:'PATCH',headers:{...custHeaders(),'Prefer':'return=minimal'},
-        body:JSON.stringify({customer_draft:draft}),
-      });
-    } catch {}
+      await patchCustomerShare('balance_sheet_shares', shareId, {customer_draft:draft});
+      setSaveError('');
+    } catch (e) { setSaveError('Not saved: ' + (e.message||e)); }
     setSaving(false);
   },[shareRow,shareId,budgetCrops,budgetLivestock,budgetMisc,budgetExpenses]);
 
@@ -4898,13 +4922,11 @@ function CustomerBalanceSheetForm({shareId}) {
       const draft = shareRow?.original_data?.budgetIncluded
         ? {...data, budgetData:{budgetCrops,budgetLivestock,budgetMisc,budgetExpenses}}
         : data;
-      await fetch(CUST_SUPABASE_URL()+'/rest/v1/balance_sheet_shares?share_id=eq.'+shareId,{
-        method:'PATCH',headers:{...custHeaders(),'Prefer':'return=minimal'},
-        body:JSON.stringify({customer_draft:draft}),
-      });
+      await patchCustomerShare('balance_sheet_shares', shareId, {customer_draft:draft});
+      setSaveError('');
       setShowSubmitDialog(false);
       alert('Draft saved. You can come back anytime using this link + your PIN.');
-    } catch(e){alert('Save failed: '+e.message);}
+    } catch(e){alert('Your draft was NOT saved: '+e.message+'\n\n'+CUST_SAVE_FAIL_HINT);}
     setSubmitting(false);
   };
 
@@ -4914,14 +4936,12 @@ function CustomerBalanceSheetForm({shareId}) {
       const draft = shareRow?.original_data?.budgetIncluded
         ? {...data, budgetData:{budgetCrops,budgetLivestock,budgetMisc,budgetExpenses}}
         : data;
-      await fetch(CUST_SUPABASE_URL()+'/rest/v1/balance_sheet_shares?share_id=eq.'+shareId,{
-        method:'PATCH',headers:{...custHeaders(),'Prefer':'return=minimal'},
-        body:JSON.stringify({customer_draft:draft,status:'submitted',submitted_at:new Date().toISOString()}),
-      });
+      clearTimeout(saveTimer.current);
+      await patchCustomerShare('balance_sheet_shares', shareId, {customer_draft:draft,status:'submitted',submitted_at:new Date().toISOString()});
       await notifySubmission('balance_sheet',shareRow?.client_name||'',shareId,shareRow?.lender_email||'');
       setShowSubmitDialog(false);
       setStage('done');
-    } catch(e){alert('Submit failed: '+e.message);}
+    } catch(e){alert('Your balance sheet was NOT submitted: '+e.message+'\n\n'+CUST_SAVE_FAIL_HINT);}
     setSubmitting(false);
   };
 
@@ -5072,6 +5092,7 @@ function CustomerBalanceSheetForm({shareId}) {
         </div>
         <div style={{display:'flex',alignItems:'center',gap:10}}>
           {saving&&<span style={{color:'rgba(255,255,255,.6)',fontSize:12}}>Saving...</span>}
+          {!saving&&saveError&&<span title={saveError} style={{color:'#fff',background:'#b91c1c',borderRadius:4,padding:'2px 8px',fontSize:12,fontWeight:700}}>⚠ Not saved</span>}
           <button onClick={()=>saveDraft(data)} style={{background:'rgba(255,255,255,.15)',color:'white',border:'1px solid rgba(255,255,255,.3)',borderRadius:5,padding:'6px 14px',cursor:'pointer',fontSize:12,fontWeight:600}}>💾 Save Draft</button>
         </div>
       </div>
@@ -5604,6 +5625,7 @@ function CustomerBudgetForm({shareId}) {
   const [expenseList,setExpenseList]=React.useState(()=>loadExpenseList());
   const [customExpense,setCustomExpense]=React.useState('');
   const [saving,setSaving]=React.useState(false);
+  const [saveError,setSaveError]=React.useState('');
   const [submitting,setSubmitting]=React.useState(false);
   const saveTimer=React.useRef(null);
 
@@ -5640,7 +5662,7 @@ function CustomerBudgetForm({shareId}) {
   const saveDraft=React.useCallback(async(c,l,m,e)=>{
     if(!shareRow)return;
     setSaving(true);
-    try{await fetch(CUST_SUPABASE_URL()+'/rest/v1/budget_shares?share_id=eq.'+shareId,{method:'PATCH',headers:{...custHeaders(),'Prefer':'return=minimal'},body:JSON.stringify({customer_draft:{budgetCrops:c,budgetLivestock:l,budgetMisc:m,budgetExpenses:e}})});}catch{}
+    try{await patchCustomerShare('budget_shares',shareId,{customer_draft:{budgetCrops:c,budgetLivestock:l,budgetMisc:m,budgetExpenses:e}});setSaveError('');}catch(err){setSaveError('Not saved: '+(err.message||err));}
     setSaving(false);
   },[shareRow,shareId]);
 
@@ -5690,20 +5712,22 @@ function CustomerBudgetForm({shareId}) {
   const saveDraftOnly=async()=>{
     setSubmitting(true);
     try{
-      await fetch(CUST_SUPABASE_URL()+'/rest/v1/budget_shares?share_id=eq.'+shareId,{method:'PATCH',headers:{...custHeaders(),'Prefer':'return=minimal'},body:JSON.stringify({customer_draft:{budgetCrops:crops,budgetLivestock:livestock,budgetMisc:misc,budgetExpenses:expenses}})});
+      await patchCustomerShare('budget_shares',shareId,{customer_draft:{budgetCrops:crops,budgetLivestock:livestock,budgetMisc:misc,budgetExpenses:expenses}});
+      setSaveError('');
       setShowSubmitDialog(false);
       alert('Draft saved. You can come back anytime using this link + your PIN.');
-    }catch(e){alert('Save failed: '+e.message);}
+    }catch(e){alert('Your draft was NOT saved: '+e.message+'\n\n'+CUST_SAVE_FAIL_HINT);}
     setSubmitting(false);
   };
   const finalSubmit=async()=>{
     setSubmitting(true);
     try{
-      await fetch(CUST_SUPABASE_URL()+'/rest/v1/budget_shares?share_id=eq.'+shareId,{method:'PATCH',headers:{...custHeaders(),'Prefer':'return=minimal'},body:JSON.stringify({customer_draft:{budgetCrops:crops,budgetLivestock:livestock,budgetMisc:misc,budgetExpenses:expenses},status:'submitted',submitted_at:new Date().toISOString()})});
+      clearTimeout(saveTimer.current);
+      await patchCustomerShare('budget_shares',shareId,{customer_draft:{budgetCrops:crops,budgetLivestock:livestock,budgetMisc:misc,budgetExpenses:expenses},status:'submitted',submitted_at:new Date().toISOString()});
       await notifySubmission('budget',shareRow?.client_name||'',shareId,shareRow?.lender_email||'');
       setShowSubmitDialog(false);
       setStage('done');
-    }catch(e){alert('Submit failed: '+e.message);}
+    }catch(e){alert('Your budget was NOT submitted: '+e.message+'\n\n'+CUST_SAVE_FAIL_HINT);}
     setSubmitting(false);
   };
   const submit=()=>setShowSubmitDialog(true);
@@ -5782,6 +5806,7 @@ function CustomerBudgetForm({shareId}) {
         </div>
         <div style={{display:'flex',alignItems:'center',gap:8}}>
           {saving&&<span style={{color:'rgba(255,255,255,.6)',fontSize:12}}>Saving...</span>}
+          {!saving&&saveError&&<span title={saveError} style={{color:'#fff',background:'#b91c1c',borderRadius:4,padding:'2px 8px',fontSize:12,fontWeight:700}}>⚠ Not saved</span>}
           <button onClick={()=>saveDraft(crops,livestock,misc,expenses)} style={{background:'rgba(255,255,255,.15)',color:'white',border:'1px solid rgba(255,255,255,.3)',borderRadius:5,padding:'6px 14px',cursor:'pointer',fontSize:12,fontWeight:600}}>💾 Save Draft</button>
         </div>
       </div>
