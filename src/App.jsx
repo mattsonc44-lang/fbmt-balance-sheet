@@ -4083,21 +4083,14 @@ function CustomerInspectForm({ shareId }) {
   const [errMsg, setErrMsg] = React.useState('');
   // isPostHarvest: whether this is a post-harvest inspection (used by some share records)
   const isPostHarvest = !!(inspData?.inspMode === 'post' || inspData?.type === 'post');
-  const SUPABASE_URL_PUB = (window.SUPABASE_URL || '').replace(/\/+$/, '');
-  const SUPABASE_KEY_PUB = window.SUPABASE_ANON_KEY || '';
 
   const verifyPin = async () => {
     setPinErr('');
     try {
-      const resp = await fetch(
-        SUPABASE_URL_PUB + '/rest/v1/inspection_shares?share_id=eq.' + shareId + '&select=pin,insp_data,client_name,responded_at,lender_email',
-        { headers: { 'apikey': SUPABASE_KEY_PUB, 'Authorization': 'Bearer ' + SUPABASE_KEY_PUB, 'Content-Type': 'application/json' } }
-      );
-      const rows = await resp.json();
-      if (!rows.length) { setPinErr('Link not found or expired.'); return; }
-      const row = rows[0];
-      if (row.responded_at) { setStage('done'); return; }
-      if (pin.trim() !== String(row.pin).trim()) { setPinErr('Incorrect PIN. Please check your email and try again.'); return; }
+      const res = await openCustomerShare('inspection', shareId, pin);
+      if (res.state === 'done') { setStage('done'); return; }
+      if (res.state === 'expired') { setPinErr('This link has expired. Please contact your lender for a new one.'); return; }
+      const row = res.row;
       setLenderEmail(row.lender_email || '');
       const d = row.insp_data || {};
       setInspData(d);
@@ -4114,7 +4107,7 @@ function CustomerInspectForm({ shareId }) {
       setAddlCmt(d.inspAddlCmt||'');
       console.log('INSP: setStage form', {crops: (d.inspCrops||[]).length, insp_data_keys: Object.keys(d)});
       setStage('form');
-    } catch(e) { console.error('INSP verifyPin error:', e); setPinErr('Connection error: ' + e.message); }
+    } catch(e) { setPinErr(custErrText(e)); }
   };
 
   const submitResponse = async () => {
@@ -4137,13 +4130,7 @@ function CustomerInspectForm({ shareId }) {
         pastureCond, pastureCmt, waterCond, waterCmt, equipCond, equipCmt, envCmt, addlCmt,
         submittedAt: new Date().toISOString(),
       };
-      const resp = await fetch(
-        SUPABASE_URL_PUB + '/rest/v1/inspection_shares?share_id=eq.' + shareId,
-        { method: 'PATCH',
-          headers: { 'apikey': SUPABASE_KEY_PUB, 'Authorization': 'Bearer ' + SUPABASE_KEY_PUB, 'Content-Type': 'application/json', 'Prefer': 'return=minimal' },
-          body: JSON.stringify({ response, responded_at: new Date().toISOString() }) }
-      );
-      if (!resp.ok) throw new Error(await resp.text());
+      await patchCustomerShare('inspection_shares', shareId, { response, responded_at: new Date().toISOString() });
       await notifySubmission('inspection', inspData?.clientName||'', shareId, lenderEmail);
       setStage('done');
     } catch(e) { setErrMsg('Submission failed: ' + e.message); }
@@ -4310,38 +4297,52 @@ function CustomerInspectForm({ shareId }) {
 
 
 // ── Shared customer form helpers ─────────────────────────────────────────────
-const CUST_SUPABASE_URL = () => (window.SUPABASE_URL||'').replace(/\/+$/,'');
-const CUST_ANON_KEY = () => window.SUPABASE_ANON_KEY||'';
-const custHeaders = () => ({
-  'Content-Type': 'application/json',
-  'apikey': CUST_ANON_KEY(),
-  'Authorization': 'Bearer ' + CUST_ANON_KEY(),
-});
 
 // The server looks up the client name and lender email from the share row
 // itself; it only needs the type and share id. (clientName / lenderEmail are
 // kept in the signature so existing call sites don't change.)
-// Saves fields on a customer share row and throws unless it really saved.
-// fetch() only rejects on network errors, so an HTTP error (401, 500, ...)
-// used to look like success. We also ask PostgREST to count the updated rows
-// (Content-Range: */N): N = 0 means the database accepted the request but
-// changed nothing, e.g. a link that was closed. If the count header isn't
-// available we rely on the HTTP status alone, so a working save is never
-// reported as failed.
-async function patchCustomerShare(table, shareId, patch) {
-  const resp = await fetch(
-    CUST_SUPABASE_URL()+'/rest/v1/'+table+'?share_id=eq.'+encodeURIComponent(shareId),
-    { method:'PATCH', headers:{...custHeaders(),'Prefer':'return=minimal,count=exact'}, body:JSON.stringify(patch) }
-  );
-  if (!resp.ok) {
-    const detail = await resp.text().catch(()=> '');
-    throw new Error('the server returned an error ('+resp.status+')' + (detail ? ': '+detail.slice(0,200) : ''));
-  }
-  const m = /\/(\d+)\s*$/.exec(resp.headers.get('content-range') || '');
-  if (m && Number(m[1]) === 0) {
-    throw new Error('this link is no longer accepting changes. Please contact your lender.');
-  }
+// Customer share links (balance sheet, budget, inspection) go through the
+// customer-share Netlify function: the database no longer lets the public
+// key read or write share rows, and the PIN is checked on the server.
+// The PIN the customer entered is kept in memory for this page only, so
+// later saves can be authorised.
+const CUST_SHARE_TYPES = { balance_sheet_shares:'balance_sheet', budget_shares:'budget', inspection_shares:'inspection' };
+const CUST_PINS = {};
+
+async function customerShareCall(payload) {
+  let resp;
+  try {
+    resp = await fetch('/.netlify/functions/customer-share', {
+      method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload),
+    });
+  } catch (e) { throw new Error('could not reach the server. Check your internet connection.'); }
+  const body = await resp.json().catch(()=> ({}));
+  if (!resp.ok) throw Object.assign(new Error(body.error || ('the server returned an error ('+resp.status+')')), { status: resp.status });
+  return body;
 }
+
+// Checks the PIN and loads the share. Resolves to { state, row } where state
+// is 'open' | 'expired' | 'reviewed' | 'done'. Throws with a customer-facing
+// message for a wrong PIN, a lockout, or a missing link.
+async function openCustomerShare(type, shareId, pin) {
+  const res = await customerShareCall({ action:'open', type, shareId, pin: String(pin||'').trim() });
+  if (res.state === 'open') CUST_PINS[shareId] = String(pin||'').trim();
+  return res;
+}
+
+// Saves a customer share and throws unless the server confirmed the save.
+// `patch` uses the column names: customer_draft / response for the form
+// data, and status:'submitted' (or responded_at) to submit. The server sets
+// the timestamps and ignores anything else.
+async function patchCustomerShare(table, shareId, patch) {
+  const type = CUST_SHARE_TYPES[table];
+  const draft = patch.customer_draft !== undefined ? patch.customer_draft : patch.response;
+  const submit = patch.status === 'submitted' || !!patch.responded_at;
+  await customerShareCall({ action:'save', type, shareId, pin: CUST_PINS[shareId] || '', draft, submit });
+}
+
+// Error text for a customer PIN screen: the server's message, capitalised.
+const custErrText = (e) => { const m = String((e && e.message) || e || 'Something went wrong.'); return m.charAt(0).toUpperCase() + m.slice(1); };
 
 const CUST_SAVE_FAIL_HINT = 'Your changes are still on this screen. Check your internet connection and try again.';
 
@@ -4467,14 +4468,8 @@ function BalanceSheetShareRouter({ shareId }) {
   React.useEffect(() => {
     (async () => {
       try {
-        const r = await fetch(CUST_SUPABASE_URL()+'/rest/v1/balance_sheet_shares?share_id=eq.'+shareId+'&select=original_data,customer_draft,status,expires_at&limit=1',
-          { headers: custHeaders() });
-        const body = await r.text();
-        if (!r.ok) { setErr('Server error ('+r.status+'): '+body.slice(0,120)); setKind('err'); return; }
-        const rows = JSON.parse(body);
-        if (!Array.isArray(rows) || !rows.length) { setErr('Link not found or expired.'); setKind('err'); return; }
-        const d = rows[0].customer_draft || rows[0].original_data || {};
-        setKind(d.sheetType === 'pfs' ? 'pfs' : 'ag');
+        const res = await customerShareCall({ action:'peek', type:'balance_sheet', shareId });
+        setKind(res.sheetType === 'pfs' ? 'pfs' : 'ag');
       } catch (e) { setErr(String(e.message||e)); setKind('err'); }
     })();
   }, [shareId]);
@@ -4504,20 +4499,14 @@ function CustomerPfsForm({ shareId }) {
   const verifyPin = async () => {
     setPinErr('');
     try {
-      const FIELDS = 'share_id,pin,client_name,as_of_date,expires_at,status,lender_email,original_data,customer_draft';
-      const resp = await fetch(CUST_SUPABASE_URL()+'/rest/v1/balance_sheet_shares?share_id=eq.'+shareId+'&select='+FIELDS+'&limit=1',{headers:custHeaders()});
-      const body = await resp.text();
-      if (!resp.ok) { setPinErr('Server error ('+resp.status+')'); return; }
-      const rows = JSON.parse(body);
-      if (!rows.length) { setPinErr('Link not found or expired.'); return; }
-      const row = rows[0];
-      if (new Date(row.expires_at) < new Date()) { setStage('expired'); return; }
-      if (row.status === 'reviewed') { setStage('reviewed'); return; }
-      if (String(row.pin).trim() !== pin.trim()) { setPinErr('Incorrect PIN. Please check your email.'); return; }
+      const res = await openCustomerShare('balance_sheet', shareId, pin);
+      if (res.state === 'expired') { setStage('expired'); return; }
+      if (res.state === 'reviewed') { setStage('reviewed'); return; }
+      const row = res.row;
       setShareRow(row);
       setData(row.customer_draft || row.original_data || {});
       setStage('form');
-    } catch (e) { setPinErr(String(e.message||e)); }
+    } catch (e) { setPinErr(custErrText(e)); }
   };
 
   const saveDraft = async (d) => {
@@ -4845,17 +4834,10 @@ function CustomerBalanceSheetForm({shareId}) {
       // dragged in every column including large analysis blobs, which on a
       // populated share row can push the response past the Supabase 60s
       // statement_timeout (error 57014). This stays well under.
-      const FIELDS = 'share_id,pin,client_name,as_of_date,expires_at,status,lender_email,original_data,customer_draft';
-      const resp = await fetch(CUST_SUPABASE_URL()+'/rest/v1/balance_sheet_shares?share_id=eq.'+shareId+'&select='+FIELDS+'&limit=1',{headers:custHeaders()});
-      const body = await resp.text();
-      if (!resp.ok) { setPinErr('Server error ('+resp.status+'): '+body.slice(0,200)); return; }
-      let rows;
-      try { rows = JSON.parse(body); } catch { setPinErr('Invalid response from server: '+body.slice(0,100)); return; }
-      if (!Array.isArray(rows) || !rows.length) { setPinErr('Link not found or expired. (share_id: '+shareId+')'); return; }
-      const row = rows[0];
-      if(new Date(row.expires_at)<new Date()){setStage('expired');return;}
-      if(row.status==='reviewed'){setStage('reviewed');return;}
-      if(String(row.pin).trim()!==pin.trim()){setPinErr('Incorrect PIN. Please check your email.');return;}
+      const res = await openCustomerShare('balance_sheet', shareId, pin);
+      if(res.state==='expired'){setStage('expired');return;}
+      if(res.state==='reviewed'){setStage('reviewed');return;}
+      const row = res.row;
       setShareRow(row);
       const d = row.customer_draft || row.original_data || {};
       setData({...d});
@@ -4865,7 +4847,7 @@ function CustomerBalanceSheetForm({shareId}) {
       if(bd.budgetMisc?.length) setBudgetMisc(bd.budgetMisc);
       if(bd.budgetExpenses?.length) setBudgetExpenses(bd.budgetExpenses);
       setStage('form');
-    } catch(e){setPinErr('Connection error: '+e.message);}
+    } catch(e){setPinErr(custErrText(e));}
   };
 
   const saveDraft = React.useCallback(async (d) => {
@@ -5639,14 +5621,10 @@ function CustomerBudgetForm({shareId}) {
     setPinErr('');
     try{
       // Narrow select + limit=1 to avoid 57014 statement_timeout on big rows.
-      const FIELDS='share_id,pin,client_name,as_of_date,expires_at,status,lender_email,original_data,customer_draft';
-      const resp=await fetch(CUST_SUPABASE_URL()+'/rest/v1/budget_shares?share_id=eq.'+shareId+'&select='+FIELDS+'&limit=1',{headers:custHeaders()});
-      const rows=await resp.json();
-      if(!rows.length){setPinErr('Link not found or expired.');return;}
-      const row=rows[0];
-      if(new Date(row.expires_at)<new Date()){setStage('expired');return;}
-      if(row.status==='reviewed'){setStage('reviewed');return;}
-      if(String(row.pin).trim()!==pin.trim()){setPinErr('Incorrect PIN.');return;}
+      const res=await openCustomerShare('budget',shareId,pin);
+      if(res.state==='expired'){setStage('expired');return;}
+      if(res.state==='reviewed'){setStage('reviewed');return;}
+      const row=res.row;
       setShareRow(row);setClientName(row.client_name||'');
       if(row.customer_draft){
         const d=row.customer_draft;
@@ -5656,7 +5634,7 @@ function CustomerBudgetForm({shareId}) {
         if(d.budgetExpenses)setExpenses(d.budgetExpenses);
       }
       setStage('form');
-    }catch(e){setPinErr('Connection error: '+e.message);}
+    }catch(e){setPinErr(custErrText(e));}
   };
 
   const saveDraft=React.useCallback(async(c,l,m,e)=>{
