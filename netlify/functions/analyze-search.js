@@ -9,22 +9,25 @@
 //
 // ESM (repo package.json has "type": "module").
 
+import { requireUser, getAuthHeader, AuthError, pickModel, capTokens, MAX_WEB_SEARCHES } from '../lib/auth.js';
+
 const DEFAULT_MODEL = 'claude-haiku-5-5';
 
 export const handler = async (event) => {
   const cors = {
     'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Headers': 'Content-Type, x-fbmt-secret',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
     'Access-Control-Allow-Methods': 'POST, OPTIONS',
     'Content-Type': 'application/json',
   };
   if (event.httpMethod === 'OPTIONS') return { statusCode: 200, headers: cors, body: '' };
   if (event.httpMethod !== 'POST')    return { statusCode: 405, headers: cors, body: JSON.stringify({ error: 'Method not allowed' }) };
 
-  const FBMT_SECRET = process.env.FBMT_FUNCTION_SECRET;
-  const callerSecret = event.headers['x-fbmt-secret'];
-  if (!FBMT_SECRET || callerSecret !== FBMT_SECRET) {
-    return { statusCode: 401, headers: cors, body: JSON.stringify({ error: 'Unauthorized' }) };
+  try {
+    await requireUser(getAuthHeader(event.headers));
+  } catch (e) {
+    const status = e instanceof AuthError ? e.status : 500;
+    return { statusCode: status, headers: cors, body: JSON.stringify({ error: e.message }) };
   }
 
   const ANTHROPIC_API_KEY = process.env.ANTHROPIC_API_KEY;
@@ -39,16 +42,16 @@ export const handler = async (event) => {
   // Build the request. Caller supplies system/messages/max_tokens like analyze.js.
   // We inject the web_search tool and let Claude decide when to use it.
   const requestBody = {
-    model: payload.model || DEFAULT_MODEL,
-    max_tokens: payload.max_tokens || 4000,
+    model: pickModel(payload.model, DEFAULT_MODEL),
+    max_tokens: capTokens(payload.max_tokens, 4000),
     system: payload.system || '',
-    messages: payload.messages || [],
+    messages: Array.isArray(payload.messages) ? payload.messages : [],
     tools: [
       {
         type: 'web_search_20250305',
         name: 'web_search',
         // Cap searches per request — keeps latency and spend predictable.
-        max_uses: payload.max_searches || 15,
+        max_uses: Math.min(Math.max(1, Number(payload.max_searches) || 15), MAX_WEB_SEARCHES),
       },
     ],
   };
