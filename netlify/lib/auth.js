@@ -104,5 +104,8 @@ export function sanitizeMessagesBody(payload, defaultModel, defaultTokens) {
   };
   if (payload.system) body.system = payload.system;
   if (typeof payload.temperature === 'number') body.temperature = payload.temperature;
+  // Optional lower effort: less thinking, so more of max_tokens is left
+  // for the answer (thinking tokens count against it).
+  if (['low', 'medium', 'high'].includes(payload.effort)) body.output_config = { effort: payload.effort };
   return body;
 }

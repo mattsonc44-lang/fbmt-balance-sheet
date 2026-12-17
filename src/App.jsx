@@ -535,6 +535,32 @@ const extractPriceCheckItems = (text) => {
   return null;
 };
 
+// Pulls every complete {...} object out of an "items" array whose JSON was
+// cut off partway (reply hit max_tokens). Returns [] if none finished.
+const extractPartialItems = (text) => {
+  const s = String(text || '').replace(/```(?:json)?/g, '');
+  const m = /"items"\s*:\s*\[/.exec(s);
+  if (!m) return [];
+  const out = [];
+  let depth = 0, inStr = false, esc = false, objStart = -1;
+  for (let j = m.index + m[0].length; j < s.length; j++) {
+    const c = s[j];
+    if (inStr) {
+      if (esc) esc = false;
+      else if (c === '\\') esc = true;
+      else if (c === '"') inStr = false;
+      continue;
+    }
+    if (c === '"') inStr = true;
+    else if (c === '{') { if (depth++ === 0) objStart = j; }
+    else if (c === '}' && depth > 0 && --depth === 0) {
+      try { out.push(JSON.parse(s.slice(objStart, j + 1))); } catch {}
+    }
+    else if (c === ']' && depth === 0) break;
+  }
+  return out;
+};
+
 const normalizePriceCheckItem = (it) => {
   let low = numVal(it.low), high = numVal(it.high);
   if (low && high && low > high) [low, high] = [high, low];
@@ -13654,7 +13680,11 @@ ${extraPages}
       headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + (currentSession?.access_token || window.__currentAccessToken || '') },
       body: JSON.stringify({
         model: 'claude-haiku-5-5',
-        max_tokens: 4000,
+        // Thinking tokens count against max_tokens; at 4000 with default
+        // effort a long schedule could be cut off a few characters into the
+        // answer ("Unterminated string ... position 16").
+        max_tokens: 8000,
+        effort: 'low',
         system: 'You extract structured equipment lists from PDFs. Return strict JSON only, no commentary.',
         messages: [{
           role: 'user',
@@ -13681,14 +13711,26 @@ Rules:
         }],
       }),
     });
-    if (!resp.ok) throw new Error('Server returned ' + resp.status);
-    const json = await resp.json();
+    let json = {};
+    try { json = await resp.json(); } catch {}
+    if (!resp.ok) {
+      const msg = json?.error?.message || (typeof json?.error === 'string' ? json.error : '');
+      throw new Error('Server returned ' + resp.status + (msg ? ': ' + msg : ''));
+    }
     const text = json.content?.filter(b => b.type === 'text').map(b => b.text).join('') || '';
-    const clean = text.replace(/```json|```/g,'').trim();
-    const match = clean.match(/\{[\s\S]*"items"[\s\S]*\}/);
-    const raw = match ? match[0] : clean;
-    const parsed = JSON.parse(raw);
-    return (parsed.items || []).map(r => ({
+    const cutOff = json.stop_reason === 'max_tokens';
+    let items = extractPriceCheckItems(text);
+    let partial = false;
+    if (!items) {
+      items = extractPartialItems(text);
+      partial = true;
+      if (!items.length) {
+        throw new Error(cutOff
+          ? 'The equipment list was too long to read in one pass. Split the PDF into smaller files and import each one.'
+          : "Couldn't read an equipment list from this PDF. Try again, or use a CSV.");
+      }
+    }
+    const rows = items.map(r => ({
       year: String(r.year || ''),
       make: String(r.make || ''),
       size: String(r.size || ''),
@@ -13696,6 +13738,7 @@ Rules:
       condition: String(r.condition || ''),
       value: String(r.value || '').replace(/[^0-9.-]/g,''),
     }));
+    return { rows, partial };
   };
 
   const handleMachImport = async (file) => {
@@ -13717,8 +13760,11 @@ Rules:
           reader.readAsDataURL(file);
         });
         const b64 = String(dataUrl).split(',')[1] || '';
-        const rows = await extractMachineryFromPDF(b64);
-        setMachImportRows(rows); setMachImportStatus('');
+        const { rows, partial } = await extractMachineryFromPDF(b64);
+        setMachImportRows(rows);
+        setMachImportStatus(partial
+          ? `error:Only the first ${rows.length} item${rows.length === 1 ? '' : 's'} could be read before the reply ran out of room. Check the list against the PDF and add the rest, or split the PDF and import the remaining pages.`
+          : '');
       } else {
         throw new Error('Unsupported file type — use CSV or PDF.');
       }
