@@ -1,111 +1,172 @@
-// Adds Co-Applicant 2 and Co-Applicant 3 to the commercial loan application
-// PDF, leaving the bank's own pages as they are: a new page 2 for their
-// details and joint-intent initials, and two more signature lines on the
-// signature page (the FOR BANK USE ONLY block moves down to make room).
+// Adds Co-Applicant 2 and Co-Applicant 3 to page 1 of the commercial loan
+// application PDF, in the APPLICANT – INDIVIDUAL OR SOLE PROPRIETOR section,
+// each with their own address lines. The header gets four initial blanks
+// and four joint-intent boxes, the sections below move down into the page's
+// empty bottom, and the signature page gets two more signature lines.
 //   node scripts/add-applicants-pdf.mjs <original.pdf> <out.pdf>
 import fs from 'fs';
-import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
+import { PDFDocument, PDFName, StandardFonts, rgb } from 'pdf-lib';
 
 const [src, out] = process.argv.slice(2);
-const doc = await PDFDocument.load(fs.readFileSync(src));
+const bytes = fs.readFileSync(src);
+const doc = await PDFDocument.load(bytes);
+// The form's own artwork is copied from an untouched load of the file.
+const clean = await PDFDocument.load(bytes);
+const [c1, c2] = clean.getPages();
 const form = doc.getForm();
 const B = await doc.embedFont(StandardFonts.HelveticaBold);
 const R = await doc.embedFont(StandardFonts.Helvetica);
 const black = rgb(0, 0, 0), white = rgb(1, 1, 1), red = rgb(0.93, 0, 0);
 const [p1, p2] = doc.getPages();
-// Copies of the form's own artwork come from an untouched load of the file,
-// so nothing drawn here leaks into them.
-const clean = await PDFDocument.load(fs.readFileSync(src));
-const [c1, c2] = clean.getPages();
 
-function text(f, name, page, x, y, w, h = 12) {
+const text = (name, page, x, y, w, h = 11) => {
   const t = form.createTextField(name);
   t.addToPage(page, { x, y, width: w, height: h, borderWidth: 0, font: R });
-  return t;
-}
-function box(name, page, x, y) {
+};
+const box = (name, page, x, y) => {
   const c = form.createCheckBox(name);
   c.addToPage(page, { x, y, width: 9, height: 9, borderWidth: 1, borderColor: black, backgroundColor: white });
+};
+const line = (page, x1, x2, y, t = 0.6) => page.drawLine({ start: { x: x1, y }, end: { x: x2, y }, thickness: t, color: black });
+const copy = async (page, srcPage, bb, dx, dy) =>
+  page.drawPage(await doc.embedPage(srcPage, bb), { x: bb.left + dx, y: bb.bottom + dy });
+const widgetsOf = (name) => form.getField(name).acroField.getWidgets();
+const moveField = (name, f) => widgetsOf(name).forEach((w) => w.setRectangle(f(w.getRectangle())));
+
+// ============================ PAGE 1 ============================
+const SHIFT_TOP = -10;     // business + officers sections
+const SHIFT_LOW = -102;    // information, employees, references
+
+// 1. old individual-section fields go; they are rebuilt below
+const gone = new Set();
+for (const n of ['Name', 'Name-0', 'Applicant Birthdate', 'CoApplicant Birthdate', 'DBA Business Name If applicable',
+  'Mailing Address-0', 'Physical Address-0', 'CityStateZip-0', 'Applicants SSN', 'CoApplicants SSN',
+  'Business Phone-0', 'Cell Phone-0', 'Fax Number-0', 'Email Address-0']) {
+  const f = form.getField(n);
+  f.acroField.getWidgets().forEach((w) => gone.add(doc.context.getObjectRef(w.dict)?.toString()));
+  form.removeField(f);
 }
-function line(page, x1, x2, y, t = 0.75) {
-  page.drawLine({ start: { x: x1, y }, end: { x: x2, y }, thickness: t, color: black });
+// removeField can leave page 1's annotation list pointing at the deleted widgets
+{
+  const annots = p1.node.Annots();
+  for (let i = annots.size() - 1; i >= 0; i--) if (gone.has(annots.get(i).toString())) annots.remove(i);
 }
 
-// ---------------- page 2 (signatures): make room for 2 more signers ----------------
-// Move the FOR BANK USE ONLY block down 80pt, then repeat the second
-// "Applicant Signature" row twice in the space it left.
-const SHIFT = 80;
-const bank = await doc.embedPage(c2, { left: 0, bottom: 150, right: 612, top: 272 });
-p2.drawRectangle({ x: 0, y: 150, width: 612, height: 122, color: white });
-p2.drawPage(bank, { x: 0, y: 150 - SHIFT });
-for (const n of ['Face to Face Interview', 'Phone Interview', 'Applicant Submitted by Fax or Mail',
-                 'Applicant Submitted via Email or Internet', 'Originator NMLS ID']) {
-  for (const w of form.getField(n).acroField.getWidgets()) {
-    const r = w.getRectangle(); w.setRectangle({ ...r, y: r.y - SHIFT });
-  }
+// 2. every other page-1 widget follows the section it sits in
+for (const ref of p1.node.Annots()?.asArray() ?? []) {
+  const d = doc.context.lookup(ref);
+  const r = d.lookup(PDFName.of('Rect')).asArray().map((n) => n.asNumber());
+  const cy = (r[1] + r[3]) / 2;
+  const dy = cy > 513 && cy < 812 ? SHIFT_TOP : cy < 381 ? SHIFT_LOW : 0;
+  if (dy) d.set(PDFName.of('Rect'), doc.context.obj([r[0], r[1] + dy, r[2], r[3] + dy]));
 }
-const sigRow = await doc.embedPage(c2, { left: 0, bottom: 331, right: 612, top: 356 });
-[1, 2].forEach((k) => {
-  const dy = 35 * k;
-  p2.drawPage(sigRow, { x: 0, y: 331 - dy });
-  // the paper form's signature and date lines are the fields' own borders
-  line(p2, 31, 378, 352.6 - dy, 0.6); line(p2, 398, 582, 352.6 - dy, 0.6);
-  text(null, `Applicant Signature ${k + 2}`, p2, 31, 353.4 - dy, 347, 13);
-  text(null, `Date ${k + 2}`, p2, 398, 353.4 - dy, 184, 13);
-  box(`Applicant ${k + 2} authorized credit pull by phone`, p2, 372, 335 - dy);
-});
 
-// ---------------- new page: Co-Applicant 2 and Co-Applicant 3 ----------------
-const pg = doc.insertPage(1, [612, 1008]);
-const title = await doc.embedPage(c1, { left: 0, bottom: 925, right: 612, top: 968 });
-pg.drawPage(title, { x: 0, y: 925 });
-const ask = await doc.embedPage(c1, { left: 275, bottom: 866, right: 590, top: 894 });
-pg.drawPage(ask, { x: 306 - (590 - 275) / 2, y: 866 });
-const foot = await doc.embedPage(c2, { left: 30, bottom: 34, right: 220, top: 56 });
-pg.drawPage(foot, { x: 30, y: 34 });
+// 3. repaint the page from the original artwork, section by section
+p1.drawRectangle({ x: 0, y: 0, width: 612, height: 1008, color: white });
+await copy(p1, c1, { left: 0, bottom: 857, right: 612, top: 1008 }, 0, 0);   // title, logos, received date
+await copy(p1, c1, { left: 0, bottom: 828, right: 215, top: 857 }, 0, 0);    // bottom of the FBMT logo
+await copy(p1, c1, { left: 0, bottom: 812, right: 172, top: 828 }, 0, 0);
+await copy(p1, c1, { left: 0, bottom: 513, right: 612, top: 812 }, 0, SHIFT_TOP); // business, officers, individual bar
+await copy(p1, c1, { left: 0, bottom: 140, right: 612, top: 381 }, 0, SHIFT_LOW); // info, employees, references
 
-const who = ['Co-Applicant 2', 'Co-Applicant 3'];
-// joint-intent initials
-[166, 446].forEach((cx, i) => {
-  line(pg, cx - 48, cx + 48, 845);
+// 4. header: four initial blanks and four joint-intent-by-phone boxes
+const who = ['Applicant', 'Co-Applicant', 'Co-Applicant 2', 'Co-Applicant 3'];
+const iniName = ['Applicant', 'CoApplicant', 'Co-Applicant 2 initials', 'Co-Applicant 3 initials'];
+[276, 366, 456, 546].forEach((cx, i) => {
+  line(p1, cx - 40, cx + 40, 844.5, 0.75);
   const w = B.widthOfTextAtSize(who[i], 9.5);
-  pg.drawText(who[i], { x: cx - w / 2, y: 832, size: 9.5, font: B });
-  text(null, `${who[i]} initials`, pg, cx - 46, 846, 92);
+  p1.drawText(who[i], { x: cx - w / 2, y: 832, size: 9.5, font: B });
+  if (i < 2) moveField(iniName[i], () => ({ x: cx - 40, y: 845, width: 80, height: 12 }));
+  else text(iniName[i], p1, cx - 40, 845, 80, 12);
 });
+const phoneBox = ['CoApplicant applied for joint intent by phone', 'ChkBox']; // the form's own names
 const ph = (s) => `${s} applied for joint intent by phone`;
-let x = 120;
-who.forEach((s, i) => {
-  pg.drawText(ph(s), { x, y: 815, size: 7.6, font: B, color: red });
-  x += B.widthOfTextAtSize(ph(s), 7.6) + 3;
-  box(`${s} applied for joint intent by phone`, pg, x, 814);
-  x += 22;
-});
-
-// section bar
-const bar = 'APPLICANT – INDIVIDUAL OR SOLE PROPRIETOR (CONTINUED)';
-pg.drawRectangle({ x: 31, y: 789, width: 551, height: 14, color: black });
-pg.drawText(bar, { x: 306 - B.widthOfTextAtSize(bar, 10.5) / 2, y: 792.5, size: 10.5, font: B, color: white });
-
-// two columns, the same lines the paper form asks of each applicant
-const cols = [{ x: 36, end: 291 }, { x: 296, end: 582 }];
-const poss = ['Co-Applicant 2’s', 'Co-Applicant 3’s'];
-cols.forEach((c, i) => {
-  let y = 770;
-  pg.drawText(who[i], { x: c.x, y, size: 9, font: B });
-  const rows = ['Name:', `${who[i]} Birthdate`, 'Mailing Address:', 'Physical Address:', 'City/State/Zip:',
-                `${poss[i]} SSN#`, 'Cell Phone:', 'Email Address:'];
-  const labelW = Math.max(...rows.map((r) => B.widthOfTextAtSize(r, 9)));
-  rows.forEach((r) => {
-    y -= 15;
-    pg.drawText(r, { x: c.x, y, size: 9, font: B });
-    const fx = c.x + Math.min(labelW, 92) + 6;
-    const lx = Math.max(fx, c.x + B.widthOfTextAtSize(r, 9) + 4);
-    line(pg, lx, c.end, y - 2, 0.5);
-    text(null, r.startsWith(who[i]) ? r.replace(/[’s]*\s*(SSN)#$/, ' $1').replace(/[:#]/g, '').trim()
-                                    : `${who[i]} ${r.replace(/[:#]/g, '').trim()}`, pg, lx, y - 1.5, c.end - lx);
+[[0, 1, 818], [2, 3, 807.5]].forEach(([a, b, y]) => {
+  const wa = B.widthOfTextAtSize(ph(who[a]), 7.6), wb = B.widthOfTextAtSize(ph(who[b]), 7.6);
+  let x = 582 - (wa + 13 + 6 + wb + 13);
+  [a, b].forEach((i) => {
+    p1.drawText(ph(who[i]), { x, y, size: 7.6, font: B, color: red });
+    x += (i === a ? wa : wb) + 3;
+    if (i < 2) {
+      // the paper form draws these two squares itself; the fields have no border
+      p1.drawRectangle({ x, y: y - 1, width: 9, height: 9, borderColor: black, borderWidth: 0.75 });
+      moveField(phoneBox[i], () => ({ x, y: y - 1, width: 9, height: 9 }));
+    }
+    else box(ph(who[i]), p1, x, y - 1);
+    x += 16;
   });
 });
 
+// 5. individual section: two pairs, each person with their own lines
+const cols = [{ x: 36, end: 291 }, { x: 296, end: 582 }];
+const SZ = 8.6, PITCH = 10.5;
+const people = [
+  { who: 'Applicant', bd: 'Applicant Birthdate:', ssn: 'Applicants SSN#',
+    names: ['Name', 'Applicant Birthdate', 'Mailing Address-0', 'Physical Address-0', 'CityStateZip-0', 'Applicants SSN', 'Cell Phone-0', 'Email Address-0'] },
+  { who: 'Co-Applicant', bd: 'Co-Applicant Birthdate', ssn: 'Co-Applicant’s SSN#', prefix: 'CoApplicant',
+    names: ['Name-0', 'CoApplicant Birthdate'] },
+  { who: 'Co-Applicant 2', bd: 'Co-Applicant 2 Birthdate', ssn: 'Co-Applicant 2’s SSN#', prefix: 'Co-Applicant 2' },
+  { who: 'Co-Applicant 3', bd: 'Co-Applicant 3 Birthdate', ssn: 'Co-Applicant 3’s SSN#', prefix: 'Co-Applicant 3' },
+];
+const fieldKeys = ['Name', 'Birthdate', 'Mailing Address', 'Physical Address', 'City/State/Zip', 'SSN', 'Cell Phone', 'Email Address'];
+let y = 493.5;
+[[0, 1], [2, 3]].forEach((pair, pi) => {
+  if (pi) y -= PITCH + 4;
+  const top = y;
+  pair.forEach((idx, ci) => {
+    const p = people[idx], c = cols[ci];
+    const labels = ['Name:', p.bd, 'Mailing Address:', 'Physical Address:', 'City/State/Zip:', p.ssn, 'Cell Phone:', 'Email Address:'];
+    // blanks start at the same place in both pairs of a column
+    const lw = Math.max(...[people[ci], people[ci + 2]].flatMap((q) => [q.bd, q.ssn, 'Physical Address:'])
+      .map((l) => B.widthOfTextAtSize(l, SZ))) + 5;
+    let yy = top;
+    p1.drawText(p.who, { x: c.x, y: yy, size: SZ + 0.4, font: B });
+    labels.forEach((l, k) => {
+      yy -= PITCH;
+      p1.drawText(l, { x: c.x, y: yy, size: SZ, font: B });
+      line(p1, c.x + lw, c.end, yy - 1.5, 0.5);
+      const name = (p.names && p.names[k]) || `${p.prefix} ${fieldKeys[k]}`;
+      text(name, p1, c.x + lw, yy - 1, c.end - c.x - lw, 8.5);
+    });
+  });
+  y = top - PITCH * 8;
+});
+y -= PITCH + 3;
+const dba = 'DBA Business Name, If applicable:';
+p1.drawText(dba, { x: 36, y, size: SZ, font: B });
+const dx = 36 + B.widthOfTextAtSize(dba, SZ) + 5;
+line(p1, dx, 582, y - 1.5, 0.5); text('DBA Business Name If applicable', p1, dx, y - 1, 582 - dx, 8.5);
+y -= PITCH;
+p1.drawText('Business Phone:', { x: 36, y, size: SZ, font: B });
+const bx = 36 + B.widthOfTextAtSize('Business Phone:', SZ) + 5;
+line(p1, bx, 291, y - 1.5, 0.5); text('Business Phone-0', p1, bx, y - 1, 291 - bx, 8.5);
+p1.drawText('Fax Number:', { x: 296, y, size: SZ, font: B });
+const fx = 296 + B.widthOfTextAtSize('Fax Number:', SZ) + 5;
+line(p1, fx, 582, y - 1.5, 0.5); text('Fax Number-0', p1, fx, y - 1, 582 - fx, 8.5);
+console.log('individual section ends at', y - 1.5, '; info bar now at', 375.5 + SHIFT_LOW);
+
+// ============================ PAGE 2 ============================
+// Move FOR BANK USE ONLY down 80pt and repeat the second signature row twice.
+const SHIFT = 80;
+p2.drawRectangle({ x: 0, y: 150, width: 612, height: 122, color: white });
+await copy(p2, c2, { left: 0, bottom: 150, right: 612, top: 272 }, 0, -SHIFT);
+for (const n of ['Face to Face Interview', 'Phone Interview', 'Applicant Submitted by Fax or Mail',
+  'Applicant Submitted via Email or Internet', 'Originator NMLS ID']) moveField(n, (r) => ({ ...r, y: r.y - SHIFT }));
+for (const k of [1, 2]) {
+  const d = 35 * k;
+  await copy(p2, c2, { left: 0, bottom: 331, right: 612, top: 356 }, 0, -d);
+  // the form's signature and date lines are the fields' own borders
+  line(p2, 31, 378, 352.6 - d); line(p2, 398, 582, 352.6 - d);
+  text(`Applicant Signature ${k + 2}`, p2, 31, 353.4 - d, 347, 13);
+  text(`Date ${k + 2}`, p2, 398, 353.4 - d, 184, 13);
+  box(`Applicant ${k + 2} authorized credit pull by phone`, p2, 372, 335 - d);
+}
+
+// Some of the original widgets name a stale copy of their page as /P; point
+// each at the page it is really on so no reader trips over the old one.
+for (const pg of doc.getPages())
+  for (const ref of pg.node.Annots()?.asArray() ?? []) doc.context.lookup(ref).set(PDFName.of('P'), pg.ref);
+
 doc.setTitle('Commercial Loan Application'); doc.setAuthor(''); doc.setProducer(''); doc.setCreator('');
-fs.writeFileSync(out, await doc.save({ updateFieldAppearances: false }));
+fs.writeFileSync(out, await doc.save({ updateFieldAppearances: false, useObjectStreams: false }));
 console.log('ok');
