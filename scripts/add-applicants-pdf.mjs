@@ -41,7 +41,7 @@ const moveField = (name, f) => widgetsOf(name).forEach((w) => w.setRectangle(f(w
 
 // ============================ PAGE 1 ============================
 const SHIFT_TOP = -10;     // business + officers sections
-const SHIFT_LOW = -97;    // information, employees, references
+const SHIFT_LOW = -106.5;    // information, employees, references
 
 // 1. old individual-section fields go; they are rebuilt below
 const gone = new Set();
@@ -103,9 +103,11 @@ const ph = (s) => `${s} applied for joint intent by phone`;
   });
 });
 
-// 5. individual section: two pairs, each person with their own lines
-const cols = [{ x: 36, end: 291 }, { x: 296, end: 582 }];
-const SZ = 8.6, PITCH = 10.5;
+// 5. individual section: one full-width block per borrower, two blanks to a
+// line. Many apps tab left to right along each line no matter what order
+// the file gives, so keeping a line to one borrower keeps Tab on that
+// borrower: Name, Birthdate, DBA, SSN, Mailing, Physical, City, Cell, Email.
+const SZ = 8.6, PITCH = 10.5, GAP = 4;
 const people = [
   { who: 'Applicant', bd: 'Applicant Birthdate:', ssn: 'Applicants SSN#',
     names: ['Name', 'Applicant Birthdate', 'DBA Business Name If applicable', 'Mailing Address-0', 'Physical Address-0', 'CityStateZip-0', 'Applicants SSN', 'Cell Phone-0', 'Email Address-0'] },
@@ -115,31 +117,25 @@ const people = [
   { who: 'Co-Applicant 3', bd: 'Co-Applicant 3 Birthdate', ssn: 'Co-Applicant 3’s SSN#', prefix: 'Co-Applicant 3' },
 ];
 const fieldKeys = ['Name', 'Birthdate', 'DBA Business Name', 'Mailing Address', 'Physical Address', 'City/State/Zip', 'SSN', 'Cell Phone', 'Email Address'];
-const labelsPerPerson = fieldKeys.length;
-let y = 493.5;
-[[0, 1], [2, 3]].forEach((pair, pi) => {
-  if (pi) y -= PITCH + 2;
-  const top = y;
-  pair.forEach((idx, ci) => {
-    const p = people[idx], c = cols[ci];
-    const labels = ['Name:', p.bd, 'DBA Business Name, If applicable:', 'Mailing Address:', 'Physical Address:', 'City/State/Zip:', p.ssn, 'Cell Phone:', 'Email Address:'];
-    // blanks start at the same place in both pairs of a column
-    const lw = Math.max(...[people[ci], people[ci + 2]].flatMap((q) => [q.bd, q.ssn, 'Physical Address:'])
-      .map((l) => B.widthOfTextAtSize(l, SZ))) + 5;
-    let yy = top;
-    p1.drawText(p.who, { x: c.x, y: yy, size: SZ + 0.4, font: B });
-    labels.forEach((l, k) => {
-      yy -= PITCH;
-      // a label wider than the column's others (the DBA line) is set smaller
-      // so its blank lines up with the rest
-      p1.drawText(l, { x: c.x, y: yy, size: Math.min(SZ, (SZ * (lw - 4)) / B.widthOfTextAtSize(l, SZ)), font: B });
-      const lx = c.x + lw;
-      line(p1, lx, c.end, yy - 1.5, 0.5);
-      const name = (p.names && p.names[k]) || `${p.prefix} ${fieldKeys[k]}`;
-      text(name, p1, lx, yy - 1, c.end - lx, 8.5);
-    });
-  });
-  y = top - PITCH * labelsPerPerson;
+const L = { x: 36, end: 304 }, Rc = { x: 312, end: 582 };
+const wOf = (t) => B.widthOfTextAtSize(t, SZ);
+const lwL = Math.max(...people.map((p) => wOf(`${p.who} Name:`)), wOf('Mailing Address:')) + 5;
+const lwR = Math.max(...people.flatMap((p) => [p.bd, p.ssn]).map(wOf), wOf('Physical Address:')) + 5;
+const blank = (p, k, label, c, lw, yy, end = c.end) => {
+  // a label wider than its column's others (the DBA line) is set smaller
+  p1.drawText(label, { x: c.x, y: yy, size: Math.min(SZ, (SZ * (lw - 4)) / wOf(label)), font: B });
+  const lx = c.x + lw;
+  line(p1, lx, end, yy - 1.5, 0.5);
+  text((p.names && p.names[k]) || `${p.prefix} ${fieldKeys[k]}`, p1, lx, yy - 1, end - lx, 8.5);
+};
+let y = 494 + PITCH;
+people.forEach((p, i) => {
+  if (i) y -= GAP;
+  y -= PITCH; blank(p, 0, `${p.who} Name:`, L, lwL, y); blank(p, 1, p.bd, Rc, lwR, y);
+  y -= PITCH; blank(p, 2, 'DBA Business Name, If applicable:', L, lwL, y); blank(p, 6, p.ssn, Rc, lwR, y);
+  y -= PITCH; blank(p, 3, 'Mailing Address:', L, lwL, y); blank(p, 4, 'Physical Address:', Rc, lwR, y);
+  y -= PITCH; blank(p, 5, 'City/State/Zip:', L, lwL, y); blank(p, 7, 'Cell Phone:', Rc, lwR, y);
+  y -= PITCH; blank(p, 8, 'Email Address:', L, lwL, y, 582);
 });
 console.log('individual section ends at', y - 1.5, '; info bar now at', 375.5 + SHIFT_LOW);
 
@@ -256,10 +252,10 @@ form.acroForm.dict.set(PDFName.of('NeedAppearances'), doc.context.obj(false));
   }
 }
 
-// Tab order. The pages tab through their fields in the order the page
-// lists them (/Tabs /W), so list them in reading order: row by row, left to
-// right, except in the borrower section, which goes one borrower at a time
-// (Applicant, then Co-Applicant, Co-Applicant 2, Co-Applicant 3).
+// Tab order: row by row, left to right, which is also the order apps work
+// out for themselves from the layout. Each borrower's lines hold only that
+// borrower's blanks, so this goes one borrower at a time. The page and the
+// form's field list both get this order, since apps use one or the other.
 {
   const K = (n) => PDFName.of(n);
   const nameOf = (d) => {
@@ -267,9 +263,6 @@ form.acroForm.dict.set(PDFName.of('NeedAppearances'), doc.context.obj(false));
     return '';
   };
   const rectOf = (d) => d.lookup(K('Rect')).asArray().map((n) => n.asNumber());
-  const indTop = rectOf(form.getField('Name').acroField.dict).at(3) + 2;
-  const pair2Top = rectOf(form.getField('Co-Applicant 2 Name').acroField.dict).at(3) + 2;
-  const indBottom = rectOf(form.getField('Co-Applicant 3 Email Address').acroField.dict).at(1) - 2;
   const tabOrder = [];
   for (const [pi, pg] of doc.getPages().entries()) {
     const annots = pg.node.Annots();
@@ -277,7 +270,6 @@ form.acroForm.dict.set(PDFName.of('NeedAppearances'), doc.context.obj(false));
       const d = doc.context.lookup(ref), [x1, y1, x2, y2] = rectOf(d);
       return { ref, x: x1, top: y2, name: nameOf(d) };
     });
-    const inBorrowers = (it) => pi === 0 && it.top <= indTop && it.top >= indBottom && it.x > 100;
     // rows: anything within 4pt of a row's top edge is on that row
     const rowOrder = (list) => {
       const sorted = [...list].sort((a, b) => b.top - a.top);
@@ -288,22 +280,7 @@ form.acroForm.dict.set(PDFName.of('NeedAppearances'), doc.context.obj(false));
       }
       return rows.flatMap((row) => row.sort((a, b) => a.x - b.x));
     };
-    const borrowers = items.filter(inBorrowers);
-    const rest = items.filter((it) => !inBorrowers(it));
-    const byPerson = [...borrowers].sort((a, b) => {
-      const pa = a.top > pair2Top ? 0 : 1, pb = b.top > pair2Top ? 0 : 1;
-      if (pa !== pb) return pa - pb;
-      const ca = a.x < 293 ? 0 : 1, cb = b.x < 293 ? 0 : 1;
-      return ca - cb || b.top - a.top;
-    });
-    // the borrower blanks go where the section starts in the page's reading order
-    const ordered = [];
-    let placed = false;
-    for (const it of rowOrder(rest)) {
-      if (!placed && borrowers.length && it.top < indTop) { ordered.push(...byPerson); placed = true; }
-      ordered.push(it);
-    }
-    if (!placed) ordered.push(...byPerson);
+    const ordered = rowOrder(items);
     pg.node.set(K('Annots'), doc.context.obj(ordered.map((it) => it.ref)));
     // /Tabs /W (PDF 2.0) isn't understood everywhere; with no /Tabs, readers
     // tab in the order the page lists its fields
