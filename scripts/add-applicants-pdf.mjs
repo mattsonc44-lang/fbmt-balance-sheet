@@ -41,7 +41,7 @@ const moveField = (name, f) => widgetsOf(name).forEach((w) => w.setRectangle(f(w
 
 // ============================ PAGE 1 ============================
 const SHIFT_TOP = -10;     // business + officers sections
-const SHIFT_LOW = -110.5;    // information, employees, references
+const SHIFT_LOW = -97;    // information, employees, references
 
 // 1. old individual-section fields go; they are rebuilt below
 const gone = new Set();
@@ -73,7 +73,7 @@ await copy(p1, c1, { left: 0, bottom: 857, right: 612, top: 1008 }, 0, 0);   // 
 await copy(p1, c1, { left: 0, bottom: 828, right: 215, top: 857 }, 0, 0);    // bottom of the FBMT logo
 await copy(p1, c1, { left: 0, bottom: 812, right: 172, top: 828 }, 0, 0);
 await copy(p1, c1, { left: 0, bottom: 513, right: 612, top: 812 }, 0, SHIFT_TOP); // business, officers, individual bar
-await copy(p1, c1, { left: 0, bottom: 140, right: 612, top: 381 }, 0, SHIFT_LOW); // info, employees, references
+await copy(p1, c1, { left: 0, bottom: 140, right: 612, top: 377 }, 0, SHIFT_LOW); // info, employees, references
 
 // 4. header: four initial blanks and four joint-intent-by-phone boxes
 const who = ['Applicant', 'Co-Applicant', 'Co-Applicant 2', 'Co-Applicant 3'];
@@ -130,9 +130,10 @@ let y = 493.5;
     p1.drawText(p.who, { x: c.x, y: yy, size: SZ + 0.4, font: B });
     labels.forEach((l, k) => {
       yy -= PITCH;
-      p1.drawText(l, { x: c.x, y: yy, size: SZ, font: B });
-      // a label longer than the column's usual ones (the DBA line) pushes its blank over
-      const lx = Math.max(c.x + lw, c.x + B.widthOfTextAtSize(l, SZ) + 5);
+      // a label wider than the column's others (the DBA line) is set smaller
+      // so its blank lines up with the rest
+      p1.drawText(l, { x: c.x, y: yy, size: Math.min(SZ, (SZ * (lw - 4)) / B.widthOfTextAtSize(l, SZ)), font: B });
+      const lx = c.x + lw;
       line(p1, lx, c.end, yy - 1.5, 0.5);
       const name = (p.names && p.names[k]) || `${p.prefix} ${fieldKeys[k]}`;
       text(name, p1, lx, yy - 1, c.end - lx, 8.5);
@@ -140,13 +141,6 @@ let y = 493.5;
   });
   y = top - PITCH * labelsPerPerson;
 });
-y -= PITCH + 3;
-p1.drawText('Business Phone:', { x: 36, y, size: SZ, font: B });
-const bx = 36 + B.widthOfTextAtSize('Business Phone:', SZ) + 5;
-line(p1, bx, 291, y - 1.5, 0.5); text('Business Phone-0', p1, bx, y - 1, 291 - bx, 8.5);
-p1.drawText('Fax Number:', { x: 296, y, size: SZ, font: B });
-const fx = 296 + B.widthOfTextAtSize('Fax Number:', SZ) + 5;
-line(p1, fx, 582, y - 1.5, 0.5); text('Fax Number-0', p1, fx, y - 1, 582 - fx, 8.5);
 console.log('individual section ends at', y - 1.5, '; info bar now at', 375.5 + SHIFT_LOW);
 
 // ============================ PAGE 2 ============================
@@ -227,8 +221,9 @@ form.acroForm.dict.set(PDFName.of('NeedAppearances'), doc.context.obj(false));
   for (let i = 0; i < fieldsArr.size(); i++) {
     const fref = fieldsArr.get(i), f = doc.context.lookup(fref);
     const kids = f.lookup(K('Kids'));
-    const da = f.lookup(K('DA'));
-    if (!kids || kids.size() !== 1 || !da || !da.toString().includes('dummy__noop')) continue;
+    // the form's own fields are single dictionaries or two-button radio
+    // groups, so a field with exactly one kid is one made here
+    if (!kids || kids.size() !== 1) continue;
     const wref = kids.get(0), w = doc.context.lookup(wref);
     const pg = pageOf.get(wref.toString());
     for (const [k, v] of w.entries()) if (k !== K('Parent') && k !== K('BS')) f.set(k, v);
@@ -236,6 +231,15 @@ form.acroForm.dict.set(PDFName.of('NeedAppearances'), doc.context.obj(false));
     f.set(K('P'), pg.ref);
     const isBox = f.lookup(K('FT')) === K('Btn');
     f.set(K('DA'), PDFString.of(isBox ? '/ZaDb 6 Tf 0 g' : '/Helv 0 Tf 0 g'));
+    if (!isBox) {
+      // a blank draws nothing of its own (the page has the underline): no
+      // outline or white fill, which doubled lines next to it
+      const r = f.lookup(K('Rect')).asArray().map((n) => n.asNumber());
+      const ap = doc.context.register(doc.context.stream('/Tx BMC EMC',
+        { Type: 'XObject', Subtype: 'Form', BBox: [0, 0, r[2] - r[0], r[3] - r[1]] }));
+      f.set(K('AP'), doc.context.obj({ N: ap }));
+      f.delete(K('MK'));
+    }
     if (isBox) {
       const N = f.lookup(K('AP')).lookup(K('N'));
       const on = N.get(K('Yes'));
