@@ -5,7 +5,7 @@
 // empty bottom, and the signature page gets two more signature lines.
 //   node scripts/add-applicants-pdf.mjs <original.pdf> <out.pdf>
 import fs from 'fs';
-import { PDFDocument, PDFName, StandardFonts, rgb } from 'pdf-lib';
+import { PDFDocument, PDFName, PDFDict, PDFRawStream, StandardFonts, decodePDFRawStream, rgb } from 'pdf-lib';
 
 const [src, out] = process.argv.slice(2);
 const bytes = fs.readFileSync(src);
@@ -25,7 +25,7 @@ const text = (name, page, x, y, w, h = 11) => {
 };
 const box = (name, page, x, y) => {
   const c = form.createCheckBox(name);
-  c.addToPage(page, { x, y, width: 9, height: 9, borderWidth: 1, borderColor: black, backgroundColor: white });
+  c.addToPage(page, { x, y, width: 9, height: 9, borderWidth: 0.75, borderColor: black, backgroundColor: white });
 };
 const line = (page, x1, x2, y, t = 0.6) => page.drawLine({ start: { x: x1, y }, end: { x: x2, y }, thickness: t, color: black });
 const copy = async (page, srcPage, bb, dx, dy) =>
@@ -166,6 +166,46 @@ for (const k of [1, 2]) {
 // each at the page it is really on so no reader trips over the old one.
 for (const pg of doc.getPages())
   for (const ref of pg.node.Annots()?.asArray() ?? []) doc.context.lookup(ref).set(PDFName.of('P'), pg.ref);
+
+// Every checkbox gets the same thin, drawn checkmark sized to its box, in
+// place of the heavy font glyphs (which some viewers can't even draw).
+const isBtn = (d) => {
+  for (let n = d; n; n = n.lookup(PDFName.of('Parent'))) {
+    const ft = n.lookup(PDFName.of('FT'));
+    if (ft) return ft === PDFName.of('Btn');
+  }
+  return false;
+};
+for (const pg of doc.getPages()) {
+  for (const ref of pg.node.Annots()?.asArray() ?? []) {
+    const d = doc.context.lookup(ref);
+    if (!isBtn(d)) continue;
+    const [x1, y1, x2, y2] = d.lookup(PDFName.of('Rect')).asArray().map((n) => n.asNumber());
+    const w = Math.abs(x2 - x1), h = Math.abs(y2 - y1);
+    const N = d.lookup(PDFName.of('AP'))?.lookup(PDFName.of('N'));
+    if (!(N instanceof PDFDict)) continue;
+    const off = N.lookup(PDFName.of('Off'));
+    let base = '', res;
+    const bytes = off instanceof PDFRawStream ? decodePDFRawStream(off).decode()
+      : typeof off?.getUnencodedContents === 'function' ? off.getUnencodedContents() : null;
+    if (bytes) {
+      base = new TextDecoder('latin1').decode(bytes);
+      res = off.dict.get(PDFName.of('Resources'));
+    }
+    const f = (v) => v.toFixed(2);
+    const check = `q 0 g 0 G 0.7 w 1 J 1 j ${f(w * 0.22)} ${f(h * 0.52)} m ${f(w * 0.42)} ${f(h * 0.26)} l ${f(w * 0.80)} ${f(h * 0.80)} l S Q`;
+    const dict = { Type: 'XObject', Subtype: 'Form', BBox: [0, 0, w, h] };
+    if (res) dict.Resources = res;
+    for (const key of N.keys()) {
+      if (key === PDFName.of('Off')) continue;
+      N.set(key, doc.context.register(doc.context.stream(`${base}\n${check}`, dict)));
+    }
+    // viewers that rebuild appearances would bring the font glyph back
+    d.lookup(PDFName.of('MK'))?.delete(PDFName.of('CA'));
+    d.lookup(PDFName.of('AP')).delete(PDFName.of('D')); // pressed look: old glyph
+  }
+}
+form.acroForm.dict.set(PDFName.of('NeedAppearances'), doc.context.obj(false));
 
 doc.setTitle('Commercial Loan Application'); doc.setAuthor(''); doc.setProducer(''); doc.setCreator('');
 fs.writeFileSync(out, await doc.save({ updateFieldAppearances: false, useObjectStreams: false }));
