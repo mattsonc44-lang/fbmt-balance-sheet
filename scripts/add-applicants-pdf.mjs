@@ -231,11 +231,14 @@ form.acroForm.dict.set(PDFName.of('NeedAppearances'), doc.context.obj(false));
     f.set(K('P'), pg.ref);
     const isBox = f.lookup(K('FT')) === K('Btn');
     f.set(K('DA'), PDFString.of(isBox ? '/ZaDb 6 Tf 0 g' : '/Helv 0 Tf 0 g'));
+    // like the form's own fields: explicit flags and a tooltip name
+    f.set(K('Ff'), doc.context.obj(0));
+    f.set(K('TU'), PDFString.of(f.lookup(K('T')).decodeText()));
     if (!isBox) {
       // a blank draws nothing of its own (the page has the underline): no
       // outline or white fill, which doubled lines next to it
       const r = f.lookup(K('Rect')).asArray().map((n) => n.asNumber());
-      const ap = doc.context.register(doc.context.stream('/Tx BMC EMC',
+      const ap = doc.context.register(doc.context.stream('',
         { Type: 'XObject', Subtype: 'Form', BBox: [0, 0, r[2] - r[0], r[3] - r[1]] }));
       f.set(K('AP'), doc.context.obj({ N: ap }));
       f.delete(K('MK'));
