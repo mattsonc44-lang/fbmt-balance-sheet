@@ -535,6 +535,26 @@ const extractPriceCheckItems = (text) => {
   return null;
 };
 
+// Vehicle-list prompt for the PDF importer (titled vehicles schedule).
+const VEHICLE_PDF_PROMPT =
+`Extract every titled vehicle listed in this document. Common source documents: insurance auto schedules / declarations pages, title or registration lists, dealer invoices, loan collateral schedules, depreciation lists.
+
+Return STRICT JSON ONLY (no markdown fences, no commentary):
+{"items":[{"year":"2021","make":"Ford F-350 Lariat","vin":"1FT8W3BT5MEC12345","mileage":"48000","fuel":"Diesel","condition":"Good","value":"52000"}]}
+
+Rules:
+- One row per vehicle. Group lines that share a VIN into one row.
+- Include pickups, trucks, semi tractors, cars, SUVs, titled trailers (grain, stock, flatbed), and titled ATVs/UTVs.
+- Skip tractors, combines, implements and other untitled farm machinery (they go on a separate schedule). Skip buildings and real estate.
+- year: 4-digit model year if present, else empty string.
+- make: manufacturer + model/trim ("Ford F-350 Lariat", "Peterbilt 389", "Wilson grain trailer").
+- vin: VIN or serial exactly as printed, no spaces. Empty string if missing.
+- mileage: odometer miles, digits only. Empty string if not shown.
+- fuel: Gas / Diesel / Hybrid / Electric only if stated. Empty string if not.
+- condition: Excellent / Good / Fair / Poor only if stated. Empty string if not.
+- value: USD number only, no commas or $, as a string. Use stated / appraised value or insurance limit, whichever is shown. Empty string if no value appears.
+- If the document lists no vehicles, return {"items":[]}.`;
+
 // Pulls every complete {...} object out of an "items" array whose JSON was
 // cut off partway (reply hit max_tokens). Returns [] if none finished.
 const extractPartialItems = (text) => {
@@ -13615,6 +13635,15 @@ ${extraPages}
   const [machImportRows, setMachImportRows] = useState([]);     // parsed rows
   const [machImportStatus, setMachImportStatus] = useState(''); // '', 'extracting', 'error:...'
   const [machImportMode, setMachImportMode] = useState('append'); // 'append' | 'replace'
+  // Which schedule the importer fills: 'machinery' or 'vehicles'. Same
+  // dialog, CSV parser and PDF reader; only the fields and wording change.
+  const [machImportTarget, setMachImportTarget] = useState('machinery');
+  const isVehImport = machImportTarget === 'vehicles';
+  const machImportCols = isVehImport
+    ? [['year','Year'], ['make','Make & Model'], ['vin','VIN',true], ['mileage','Miles'], ['fuel','Fuel'], ['condition','Cond.']]
+    : [['year','Year'], ['make','Make & Model'], ['size','Size'], ['serial','Serial',true], ['condition','Cond.']];
+  const machImportOnFile = (data[machImportTarget] || []).filter(r => r && (r.year || r.make || r.value)).length;
+  const openListImport = (target) => { resetMachImport(); setMachImportTarget(target); setShowMachImport(true); };
   const resetMachImport = () => {
     setMachImportFile(null); setMachImportRows([]); setMachImportStatus(''); setMachImportMode('append');
   };
@@ -13622,7 +13651,7 @@ ${extraPages}
   // CSV parser — tolerant of header-name variations ("make/model", "value ($)",
   // "s/n", etc.) and messy quoting. Returns an array of {year, make, size,
   // serial, condition, value} rows ready to drop into data.machinery.
-  const parseMachineryCSV = (text) => {
+  const parseMachineryCSV = (text, target = 'machinery') => {
     const lines = text.replace(/\r\n/g,'\n').split('\n').map(l => l.trim()).filter(Boolean);
     if (!lines.length) return [];
     // Very small CSV splitter that handles basic quoting.
@@ -13638,6 +13667,7 @@ ${extraPages}
       return out.map(s => s.trim());
     };
     const headerCells = splitRow(lines[0]).map(h => h.toLowerCase().replace(/[^a-z0-9]/g,''));
+    if (target === 'vehicles') return parseVehicleRows(lines, headerCells, splitRow);
     // Map common header spellings to our field names.
     const map = {};
     headerCells.forEach((h, idx) => {
@@ -13671,10 +13701,61 @@ ${extraPages}
     return rows;
   };
 
+  // Vehicle CSV: same tolerant header matching, vehicle fields. Positional
+  // fallback (no recognizable header): year, make, VIN, mileage, condition, value.
+  const parseVehicleRows = (lines, headerCells, splitRow) => {
+    const map = {};
+    headerCells.forEach((h, idx) => {
+      if (/^year$|^yr$|modelyear/.test(h) && map.year === undefined)                                   map.year = idx;
+      else if (/vin|serial|identifier/.test(h) && map.vin === undefined)                               map.vin = idx;
+      else if (/mile|odometer|odo/.test(h) && map.mileage === undefined)                               map.mileage = idx;
+      else if (/fuel|powertrain|engine/.test(h) && map.fuel === undefined)                             map.fuel = idx;
+      else if (/cond/.test(h) && map.condition === undefined)                                          map.condition = idx;
+      else if (/value|amount|price|cost|apprais|limit/.test(h) && map.value === undefined)             map.value = idx;
+      else if (/make.?model|makemodel|^make$|^model$/.test(h) && map.make === undefined) map.make = idx;
+    });
+    // Looser names only if no make/model column was found ("Description", "Vehicle").
+    if (map.make === undefined) headerCells.forEach((h, idx) => {
+      if (map.make === undefined && /description|^vehicle|^item/.test(h) && !Object.values(map).includes(idx)) map.make = idx;
+    });
+    const positional = Object.keys(map).length === 0;
+    const dataLines = positional ? lines : lines.slice(1);
+    const fuelOf = (v) => {
+      const f = String(v || '').toLowerCase();
+      if (/diesel/.test(f)) return 'Diesel';
+      if (/hybrid/.test(f)) return 'Hybrid';
+      if (/electric|\bev\b/.test(f)) return 'Electric';
+      if (/gas|petrol|unleaded/.test(f)) return 'Gas';
+      return '';
+    };
+    const rows = [];
+    for (const line of dataLines) {
+      const cells = splitRow(line);
+      if (!cells.length || cells.every(c => !c)) continue;
+      const grab = (k, pos) => positional ? (cells[pos] || '') : (map[k] !== undefined ? (cells[map[k]] || '') : '');
+      const row = {
+        year:      String(grab('year', 0)).replace(/[^0-9]/g, '').slice(0, 4),
+        make:      grab('make', 1),
+        vin:       String(grab('vin', 2)).toUpperCase(),
+        mileage:   String(grab('mileage', 3)).replace(/[^0-9]/g, ''),
+        fuel:      fuelOf(positional ? '' : grab('fuel')),
+        condition: positional ? (cells[4] || '') : grab('condition'),
+        value:     String(positional ? (cells[5] || '') : grab('value')).replace(/[^0-9.-]/g, ''),
+      };
+      // "2020 Polaris Ranger" in one column: move the leading year into Year.
+      const ym = !row.year && /^((?:19|20)\d{2})\s+(.+)$/.exec(row.make.trim());
+      if (ym) { row.year = ym[1]; row.make = ym[2]; }
+      if (!row.year && !row.make && !row.vin && !row.value) continue;
+      rows.push(row);
+    }
+    return rows;
+  };
+
   // PDF path — ask Claude to pull a structured equipment list out of whatever
   // the lender uploaded (insurance declaration, dealer invoice, Schedule F
   // equipment roll). Returns strict JSON that we parse into rows.
-  const extractMachineryFromPDF = async (b64) => {
+  const extractMachineryFromPDF = async (b64, target = 'machinery') => {
+    const veh = target === 'vehicles';
     const resp = await fetch('/.netlify/functions/analyze', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + (currentSession?.access_token || window.__currentAccessToken || '') },
@@ -13685,12 +13766,12 @@ ${extraPages}
         // answer ("Unterminated string ... position 16").
         max_tokens: 8000,
         effort: 'low',
-        system: 'You extract structured equipment lists from PDFs. Return strict JSON only, no commentary.',
+        system: `You extract structured ${veh ? 'vehicle' : 'equipment'} lists from PDFs. Return strict JSON only, no commentary.`,
         messages: [{
           role: 'user',
           content: [
             { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: b64 } },
-            { type: 'text', text:
+            { type: 'text', text: veh ? VEHICLE_PDF_PROMPT :
 `Extract every piece of farm/ranch equipment and machinery listed in this document. Common source documents: insurance scheduled-equipment listings, dealer printouts, Schedule F depreciation lists, loan collateral schedules.
 
 Return STRICT JSON ONLY (no markdown fences, no commentary):
@@ -13726,11 +13807,19 @@ Rules:
       partial = true;
       if (!items.length) {
         throw new Error(cutOff
-          ? 'The equipment list was too long to read in one pass. Split the PDF into smaller files and import each one.'
-          : "Couldn't read an equipment list from this PDF. Try again, or use a CSV.");
+          ? `The ${veh ? 'vehicle' : 'equipment'} list was too long to read in one pass. Split the PDF into smaller files and import each one.`
+          : `Couldn't read a${veh ? ' vehicle' : 'n equipment'} list from this PDF. Try again, or use a CSV.`);
       }
     }
-    const rows = items.map(r => ({
+    const rows = veh ? items.map(r => ({
+      year: String(r.year || '').replace(/[^0-9]/g, '').slice(0, 4),
+      make: String(r.make || ''),
+      vin: String(r.vin || '').toUpperCase(),
+      mileage: String(r.mileage || '').replace(/[^0-9]/g, ''),
+      fuel: ['Gas', 'Diesel', 'Hybrid', 'Electric'].includes(r.fuel) ? r.fuel : '',
+      condition: ['Excellent', 'Good', 'Fair', 'Poor'].includes(r.condition) ? r.condition : '',
+      value: String(r.value || '').replace(/[^0-9.-]/g,''),
+    })) : items.map(r => ({
       year: String(r.year || ''),
       make: String(r.make || ''),
       size: String(r.size || ''),
@@ -13749,7 +13838,7 @@ Rules:
       const name = (file.name || '').toLowerCase();
       if (name.endsWith('.csv') || file.type === 'text/csv') {
         const text = await file.text();
-        const rows = parseMachineryCSV(text);
+        const rows = parseMachineryCSV(text, machImportTarget);
         setMachImportRows(rows); setMachImportStatus('');
       } else if (name.endsWith('.pdf') || file.type === 'application/pdf') {
         if (file.size > 10 * 1024 * 1024) throw new Error('PDF larger than 10MB — split it first.');
@@ -13760,7 +13849,7 @@ Rules:
           reader.readAsDataURL(file);
         });
         const b64 = String(dataUrl).split(',')[1] || '';
-        const { rows, partial } = await extractMachineryFromPDF(b64);
+        const { rows, partial } = await extractMachineryFromPDF(b64, machImportTarget);
         setMachImportRows(rows);
         setMachImportStatus(partial
           ? `error:Only the first ${rows.length} item${rows.length === 1 ? '' : 's'} could be read before the reply ran out of room. Check the list against the PDF and add the rest, or split the PDF and import the remaining pages.`
@@ -13775,13 +13864,14 @@ Rules:
 
   const applyMachImport = () => {
     if (!machImportRows.length) return;
+    const field = machImportTarget;
     const incoming = machImportRows.map(r => ({ ...r, depreciation: '', collateral: true }));
     if (machImportMode === 'replace') {
-      set('machinery', incoming);
+      set(field, incoming);
     } else {
       // Append — but drop any skeleton empty row that may be at the end of the current list.
-      const current = (data.machinery || []).filter(r => r && (r.year || r.make || r.size || r.serial || r.value));
-      set('machinery', [...current, ...incoming]);
+      const current = (data[field] || []).filter(r => r && (r.year || r.make || r.size || r.serial || r.vin || r.value));
+      set(field, [...current, ...incoming]);
     }
     setShowMachImport(false);
     resetMachImport();
@@ -15536,6 +15626,11 @@ ${anyDepr ? '<div class="foot">Net = stated Value × (1 − lender Depreciation 
             ); })()}
             <DeprBulk field="vehicles" label="vehicle" />
             <CollBulk field="vehicles" label="vehicle" />
+            <button type="button" onClick={()=>openListImport('vehicles')}
+              title="Import a vehicle list from CSV or PDF (insurance auto schedule, title or registration list, dealer printout)."
+              style={{background:'#1B4332',color:'white',border:'none',borderRadius:6,padding:'6px 14px',fontSize:12,fontWeight:700,cursor:'pointer',fontFamily:'inherit'}}>
+              📥 Import list
+            </button>
             <button type="button" onClick={runVehiclePriceCheck}
               disabled={vehPriceCheckLoading}
               title="Decode VINs via NHTSA, then search KBB / NADA / dealer listings for recent comps on each vehicle."
@@ -15659,7 +15754,7 @@ ${anyDepr ? '<div class="foot">Net = stated Value × (1 − lender Depreciation 
             ); })()}
             <DeprBulk field="machinery" label="equipment" />
             <CollBulk field="machinery" label="equipment" />
-            <button type="button" onClick={()=>{resetMachImport(); setShowMachImport(true);}}
+            <button type="button" onClick={()=>openListImport('machinery')}
               title="Import an equipment list from CSV or PDF (insurance schedule, dealer printout, Schedule F)."
               style={{background:'#1B4332',color:'white',border:'none',borderRadius:6,padding:'6px 14px',fontSize:12,fontWeight:700,cursor:'pointer',fontFamily:'inherit'}}>
               📥 Import list
@@ -17147,12 +17242,12 @@ ${anyDepr ? '<div class="foot">Net = stated Value × (1 − lender Depreciation 
             <div style={{position:'fixed',inset:0,background:'rgba(0,0,0,.55)',zIndex:2000,display:'flex',alignItems:'flex-start',justifyContent:'center',overflowY:'auto',padding:20}}>
               <div style={{background:'white',borderRadius:10,maxWidth:860,width:'100%',padding:'22px 26px',boxShadow:'0 10px 40px rgba(0,0,0,.2)'}}>
                 <div style={{display:'flex',justifyContent:'space-between',alignItems:'baseline',marginBottom:4}}>
-                  <h2 style={{margin:0,fontSize:18,color:'#1a1a1a'}}>Import Equipment List</h2>
+                  <h2 style={{margin:0,fontSize:18,color:'#1a1a1a'}}>{isVehImport ? 'Import Vehicle List' : 'Import Equipment List'}</h2>
                   <button onClick={()=>{setShowMachImport(false);resetMachImport();}}
                     style={{background:'transparent',border:'none',fontSize:20,cursor:'pointer',color:'#6b7280',padding:0}}>×</button>
                 </div>
                 <div style={{fontSize:12,color:'#6b7280',marginBottom:14}}>
-                  Drop in a CSV or PDF — scheduled-equipment insurance list, dealer printout, Schedule F equipment roll. The parsed rows preview below; nothing changes on your balance sheet until you click Apply.
+                  {isVehImport ? 'Drop in a CSV or PDF — insurance auto schedule, title or registration list, dealer printout.' : 'Drop in a CSV or PDF — scheduled-equipment insurance list, dealer printout, Schedule F equipment roll.'} The parsed rows preview below; nothing changes on your balance sheet until you click Apply.
                 </div>
 
                 {!machImportFile && (
@@ -17180,7 +17275,7 @@ ${anyDepr ? '<div class="foot">Net = stated Value × (1 − lender Depreciation 
 
                 {machImportStatus === 'extracting' && (
                   <div style={{fontSize:13,color:'#1d4ed8',padding:'10px 14px',background:'#eff6ff',borderRadius:6,marginBottom:10}}>
-                    Extracting equipment… {machImportFile?.name?.toLowerCase().endsWith('.pdf') ? 'Claude is reading the PDF.' : ''}
+                    Extracting {isVehImport ? 'vehicles' : 'equipment'}… {machImportFile?.name?.toLowerCase().endsWith('.pdf') ? 'Claude is reading the PDF.' : ''}
                   </div>
                 )}
                 {machImportStatus.startsWith('error:') && (
@@ -17198,11 +17293,9 @@ ${anyDepr ? '<div class="foot">Net = stated Value × (1 − lender Depreciation 
                       <table style={{width:'100%',borderCollapse:'collapse',fontSize:12}}>
                         <thead style={{background:'#1a1a1a',color:'white',position:'sticky',top:0}}>
                           <tr>
-                            <th style={{padding:'5px 8px',textAlign:'left',fontWeight:700,fontSize:11,letterSpacing:.3}}>Year</th>
-                            <th style={{padding:'5px 8px',textAlign:'left',fontWeight:700,fontSize:11,letterSpacing:.3}}>Make &amp; Model</th>
-                            <th style={{padding:'5px 8px',textAlign:'left',fontWeight:700,fontSize:11,letterSpacing:.3}}>Size</th>
-                            <th style={{padding:'5px 8px',textAlign:'left',fontWeight:700,fontSize:11,letterSpacing:.3}}>Serial</th>
-                            <th style={{padding:'5px 8px',textAlign:'left',fontWeight:700,fontSize:11,letterSpacing:.3}}>Cond.</th>
+                            {machImportCols.map(([k,label]) => (
+                              <th key={k} style={{padding:'5px 8px',textAlign:'left',fontWeight:700,fontSize:11,letterSpacing:.3}}>{label}</th>
+                            ))}
                             <th style={{padding:'5px 8px',textAlign:'right',fontWeight:700,fontSize:11,letterSpacing:.3}}>Value</th>
                             <th style={{width:28}}></th>
                           </tr>
@@ -17210,11 +17303,9 @@ ${anyDepr ? '<div class="foot">Net = stated Value × (1 − lender Depreciation 
                         <tbody>
                           {machImportRows.map((r,i) => (
                             <tr key={i} style={{borderBottom:'0.5px solid #f0f0f0'}}>
-                              <td style={{padding:'4px 8px'}}>{r.year}</td>
-                              <td style={{padding:'4px 8px'}}>{r.make}</td>
-                              <td style={{padding:'4px 8px'}}>{r.size}</td>
-                              <td style={{padding:'4px 8px',fontFamily:'monospace',fontSize:11}}>{r.serial}</td>
-                              <td style={{padding:'4px 8px'}}>{r.condition}</td>
+                              {machImportCols.map(([k,,mono]) => (
+                                <td key={k} style={mono ? {padding:'4px 8px',fontFamily:'monospace',fontSize:11} : {padding:'4px 8px'}}>{r[k]}</td>
+                              ))}
                               <td style={{padding:'4px 8px',textAlign:'right'}}>{r.value ? '$' + Number(r.value).toLocaleString() : '—'}</td>
                               <td style={{padding:'4px 4px',textAlign:'center'}}>
                                 <button onClick={()=>setMachImportRows(rs => rs.filter((_,j) => j !== i))}
@@ -17231,7 +17322,7 @@ ${anyDepr ? '<div class="foot">Net = stated Value × (1 − lender Depreciation 
                       <label style={{display:'flex',alignItems:'center',gap:6,cursor:'pointer'}}>
                         <input type="radio" name="machImportMode" checked={machImportMode==='append'}
                           onChange={()=>setMachImportMode('append')} />
-                        Append to existing list ({(data.machinery||[]).filter(r => r && (r.year||r.make||r.value)).length} row{(data.machinery||[]).filter(r => r && (r.year||r.make||r.value)).length===1?'':'s'} on file)
+                        Append to existing list ({machImportOnFile} row{machImportOnFile===1?'':'s'} on file)
                       </label>
                       <label style={{display:'flex',alignItems:'center',gap:6,cursor:'pointer'}}>
                         <input type="radio" name="machImportMode" checked={machImportMode==='replace'}
@@ -18372,12 +18463,12 @@ ${anyDepr ? '<div class="foot">Net = stated Value × (1 − lender Depreciation 
         <div style={{position:'fixed',inset:0,background:'rgba(0,0,0,.55)',zIndex:2000,display:'flex',alignItems:'flex-start',justifyContent:'center',overflowY:'auto',padding:20}}>
           <div style={{background:'white',borderRadius:10,maxWidth:860,width:'100%',padding:'22px 26px',boxShadow:'0 10px 40px rgba(0,0,0,.2)'}}>
             <div style={{display:'flex',justifyContent:'space-between',alignItems:'baseline',marginBottom:4}}>
-              <h2 style={{margin:0,fontSize:18,color:'#1a1a1a'}}>Import Equipment List</h2>
+              <h2 style={{margin:0,fontSize:18,color:'#1a1a1a'}}>{isVehImport ? 'Import Vehicle List' : 'Import Equipment List'}</h2>
               <button onClick={()=>{setShowMachImport(false);resetMachImport();}}
                 style={{background:'transparent',border:'none',fontSize:20,cursor:'pointer',color:'#6b7280',padding:0}}>×</button>
             </div>
             <div style={{fontSize:12,color:'#6b7280',marginBottom:14}}>
-              Drop in a CSV or PDF — scheduled-equipment insurance list, dealer printout, Schedule F equipment roll. The parsed rows preview below; nothing changes on your balance sheet until you click Apply.
+              {isVehImport ? 'Drop in a CSV or PDF — insurance auto schedule, title or registration list, dealer printout.' : 'Drop in a CSV or PDF — scheduled-equipment insurance list, dealer printout, Schedule F equipment roll.'} The parsed rows preview below; nothing changes on your balance sheet until you click Apply.
             </div>
             {!machImportFile && (
               <label style={{display:'block',border:'2px dashed #d1d5db',borderRadius:10,padding:'36px 20px',textAlign:'center',cursor:'pointer',background:'#fafafa',color:'#374151',marginBottom:14}}>
@@ -18402,7 +18493,7 @@ ${anyDepr ? '<div class="foot">Net = stated Value × (1 − lender Depreciation 
             )}
             {machImportStatus === 'extracting' && (
               <div style={{fontSize:13,color:'#1d4ed8',padding:'10px 14px',background:'#eff6ff',borderRadius:6,marginBottom:10}}>
-                Extracting equipment… {machImportFile?.name?.toLowerCase().endsWith('.pdf') ? 'Claude is reading the PDF.' : ''}
+                Extracting {isVehImport ? 'vehicles' : 'equipment'}… {machImportFile?.name?.toLowerCase().endsWith('.pdf') ? 'Claude is reading the PDF.' : ''}
               </div>
             )}
             {machImportStatus.startsWith('error:') && (
@@ -18419,11 +18510,9 @@ ${anyDepr ? '<div class="foot">Net = stated Value × (1 − lender Depreciation 
                   <table style={{width:'100%',borderCollapse:'collapse',fontSize:12}}>
                     <thead style={{background:'#1a1a1a',color:'white',position:'sticky',top:0}}>
                       <tr>
-                        <th style={{padding:'5px 8px',textAlign:'left',fontWeight:700,fontSize:11,letterSpacing:.3}}>Year</th>
-                        <th style={{padding:'5px 8px',textAlign:'left',fontWeight:700,fontSize:11,letterSpacing:.3}}>Make &amp; Model</th>
-                        <th style={{padding:'5px 8px',textAlign:'left',fontWeight:700,fontSize:11,letterSpacing:.3}}>Size</th>
-                        <th style={{padding:'5px 8px',textAlign:'left',fontWeight:700,fontSize:11,letterSpacing:.3}}>Serial</th>
-                        <th style={{padding:'5px 8px',textAlign:'left',fontWeight:700,fontSize:11,letterSpacing:.3}}>Cond.</th>
+                        {machImportCols.map(([k,label]) => (
+                          <th key={k} style={{padding:'5px 8px',textAlign:'left',fontWeight:700,fontSize:11,letterSpacing:.3}}>{label}</th>
+                        ))}
                         <th style={{padding:'5px 8px',textAlign:'right',fontWeight:700,fontSize:11,letterSpacing:.3}}>Value</th>
                         <th style={{width:28}}></th>
                       </tr>
@@ -18431,11 +18520,9 @@ ${anyDepr ? '<div class="foot">Net = stated Value × (1 − lender Depreciation 
                     <tbody>
                       {machImportRows.map((r,i) => (
                         <tr key={i} style={{borderBottom:'0.5px solid #f0f0f0'}}>
-                          <td style={{padding:'4px 8px'}}>{r.year}</td>
-                          <td style={{padding:'4px 8px'}}>{r.make}</td>
-                          <td style={{padding:'4px 8px'}}>{r.size}</td>
-                          <td style={{padding:'4px 8px',fontFamily:'monospace',fontSize:11}}>{r.serial}</td>
-                          <td style={{padding:'4px 8px'}}>{r.condition}</td>
+                          {machImportCols.map(([k,,mono]) => (
+                            <td key={k} style={mono ? {padding:'4px 8px',fontFamily:'monospace',fontSize:11} : {padding:'4px 8px'}}>{r[k]}</td>
+                          ))}
                           <td style={{padding:'4px 8px',textAlign:'right'}}>{r.value ? '$' + Number(r.value).toLocaleString() : '—'}</td>
                           <td style={{padding:'4px 4px',textAlign:'center'}}>
                             <button onClick={()=>setMachImportRows(rs => rs.filter((_,j) => j !== i))}
@@ -18451,7 +18538,7 @@ ${anyDepr ? '<div class="foot">Net = stated Value × (1 − lender Depreciation 
                   <label style={{display:'flex',alignItems:'center',gap:6,cursor:'pointer'}}>
                     <input type="radio" name="machImportModeW" checked={machImportMode==='append'}
                       onChange={()=>setMachImportMode('append')} />
-                    Append to existing list ({(data.machinery||[]).filter(r => r && (r.year||r.make||r.value)).length} row{(data.machinery||[]).filter(r => r && (r.year||r.make||r.value)).length===1?'':'s'} on file)
+                    Append to existing list ({machImportOnFile} row{machImportOnFile===1?'':'s'} on file)
                   </label>
                   <label style={{display:'flex',alignItems:'center',gap:6,cursor:'pointer'}}>
                     <input type="radio" name="machImportModeW" checked={machImportMode==='replace'}
