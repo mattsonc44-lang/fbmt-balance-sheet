@@ -41,7 +41,7 @@ const moveField = (name, f) => widgetsOf(name).forEach((w) => w.setRectangle(f(w
 
 // ============================ PAGE 1 ============================
 const SHIFT_TOP = -10;     // business + officers sections
-const SHIFT_LOW = -102;    // information, employees, references
+const SHIFT_LOW = -110.5;    // information, employees, references
 
 // 1. old individual-section fields go; they are rebuilt below
 const gone = new Set();
@@ -108,20 +108,21 @@ const cols = [{ x: 36, end: 291 }, { x: 296, end: 582 }];
 const SZ = 8.6, PITCH = 10.5;
 const people = [
   { who: 'Applicant', bd: 'Applicant Birthdate:', ssn: 'Applicants SSN#',
-    names: ['Name', 'Applicant Birthdate', 'Mailing Address-0', 'Physical Address-0', 'CityStateZip-0', 'Applicants SSN', 'Cell Phone-0', 'Email Address-0'] },
+    names: ['Name', 'Applicant Birthdate', 'DBA Business Name If applicable', 'Mailing Address-0', 'Physical Address-0', 'CityStateZip-0', 'Applicants SSN', 'Cell Phone-0', 'Email Address-0'] },
   { who: 'Co-Applicant', bd: 'Co-Applicant Birthdate', ssn: 'Co-Applicant’s SSN#', prefix: 'CoApplicant',
     names: ['Name-0', 'CoApplicant Birthdate'] },
   { who: 'Co-Applicant 2', bd: 'Co-Applicant 2 Birthdate', ssn: 'Co-Applicant 2’s SSN#', prefix: 'Co-Applicant 2' },
   { who: 'Co-Applicant 3', bd: 'Co-Applicant 3 Birthdate', ssn: 'Co-Applicant 3’s SSN#', prefix: 'Co-Applicant 3' },
 ];
-const fieldKeys = ['Name', 'Birthdate', 'Mailing Address', 'Physical Address', 'City/State/Zip', 'SSN', 'Cell Phone', 'Email Address'];
+const fieldKeys = ['Name', 'Birthdate', 'DBA Business Name', 'Mailing Address', 'Physical Address', 'City/State/Zip', 'SSN', 'Cell Phone', 'Email Address'];
+const labelsPerPerson = fieldKeys.length;
 let y = 493.5;
 [[0, 1], [2, 3]].forEach((pair, pi) => {
-  if (pi) y -= PITCH + 4;
+  if (pi) y -= PITCH + 2;
   const top = y;
   pair.forEach((idx, ci) => {
     const p = people[idx], c = cols[ci];
-    const labels = ['Name:', p.bd, 'Mailing Address:', 'Physical Address:', 'City/State/Zip:', p.ssn, 'Cell Phone:', 'Email Address:'];
+    const labels = ['Name:', p.bd, 'DBA Business Name, If applicable:', 'Mailing Address:', 'Physical Address:', 'City/State/Zip:', p.ssn, 'Cell Phone:', 'Email Address:'];
     // blanks start at the same place in both pairs of a column
     const lw = Math.max(...[people[ci], people[ci + 2]].flatMap((q) => [q.bd, q.ssn, 'Physical Address:'])
       .map((l) => B.widthOfTextAtSize(l, SZ))) + 5;
@@ -130,19 +131,16 @@ let y = 493.5;
     labels.forEach((l, k) => {
       yy -= PITCH;
       p1.drawText(l, { x: c.x, y: yy, size: SZ, font: B });
-      line(p1, c.x + lw, c.end, yy - 1.5, 0.5);
+      // a label longer than the column's usual ones (the DBA line) pushes its blank over
+      const lx = Math.max(c.x + lw, c.x + B.widthOfTextAtSize(l, SZ) + 5);
+      line(p1, lx, c.end, yy - 1.5, 0.5);
       const name = (p.names && p.names[k]) || `${p.prefix} ${fieldKeys[k]}`;
-      text(name, p1, c.x + lw, yy - 1, c.end - c.x - lw, 8.5);
+      text(name, p1, lx, yy - 1, c.end - lx, 8.5);
     });
   });
-  y = top - PITCH * 8;
+  y = top - PITCH * labelsPerPerson;
 });
 y -= PITCH + 3;
-const dba = 'DBA Business Name, If applicable:';
-p1.drawText(dba, { x: 36, y, size: SZ, font: B });
-const dx = 36 + B.widthOfTextAtSize(dba, SZ) + 5;
-line(p1, dx, 582, y - 1.5, 0.5); text('DBA Business Name If applicable', p1, dx, y - 1, 582 - dx, 8.5);
-y -= PITCH;
 p1.drawText('Business Phone:', { x: 36, y, size: SZ, font: B });
 const bx = 36 + B.widthOfTextAtSize('Business Phone:', SZ) + 5;
 line(p1, bx, 291, y - 1.5, 0.5); text('Business Phone-0', p1, bx, y - 1, 291 - bx, 8.5);
