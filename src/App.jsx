@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import { numVal, shareOf, marketLineValue, breedingLineValue, reLineValue, depVal, pfsOwnershipPct, linkedEntitiesValue, computeBalanceTotals } from "./balanceTotals.js";
 import { INSP_CONDITIONS, INSP_WATER_COND, inspUid, ISH, ITH, IGOLD, iCS, iFmt$, devPct, devStyle, devBadge, ILBL, ITHS, ITDS, ICP, ICard, iInp, iTa } from "./inspectionUi.js";
+import { splitPdfForUpload, bytesToBase64 } from "./pdfSplit.js";
 import { DEFAULT_EXPENSE_LIST, loadExpenseListLocal, loadExpenseList } from "./expenseList.js";
 
 const FBMT_CSS_B64 = [
@@ -1639,7 +1640,7 @@ function LinkedBusinessStep({ data, setData }) {
     if (!file) return;
     setUploading(true); setUploadErr('');
     try {
-      if (file.size > 10 * 1024 * 1024) throw new Error('PDF larger than 10MB — split it first.');
+      if (file.size > 4.4 * 1024 * 1024) throw new Error('PDF is over 4.4 MB, larger than the server accepts. Split it or re-save it at a lower resolution.');
       const reader = new FileReader();
       const dataUrl = await new Promise((resolve, reject) => {
         reader.onload = () => resolve(reader.result);
@@ -1740,7 +1741,7 @@ function LinkedBusinessStep({ data, setData }) {
     if (!file) return;
     setPnlUploadingFor(entryId); setUploadErr('');
     try {
-      if (file.size > 10 * 1024 * 1024) throw new Error('P&L PDF larger than 10MB — split it first.');
+      if (file.size > 4.4 * 1024 * 1024) throw new Error('P&L PDF is over 4.4 MB, larger than the server accepts. Split it or re-save it at a lower resolution.');
       const reader = new FileReader();
       const dataUrl = await new Promise((resolve, reject) => {
         reader.onload = () => resolve(reader.result);
@@ -9881,6 +9882,10 @@ Question: ${q}`,
     // the app's data schema exactly. Handles both text-selectable and scanned
     // PDFs — Claude's document understanding does OCR when needed.
     if (ext === "pdf") {
+      if (file.size > 4.4 * 1024 * 1024) {
+        setImportError("PDF is over 4.4 MB, larger than the server accepts. Split it or re-save it at a lower resolution.");
+        return;
+      }
       setImportError("Reading PDF...");
       try {
         // 1. Read file → base64
@@ -13635,6 +13640,7 @@ ${extraPages}
   const [machImportRows, setMachImportRows] = useState([]);     // parsed rows
   const [machImportStatus, setMachImportStatus] = useState(''); // '', 'extracting', 'error:...'
   const [machImportMode, setMachImportMode] = useState('append'); // 'append' | 'replace'
+  const [machImportPart, setMachImportPart] = useState('');       // 'part 2 of 3' while a split PDF is read
   // Which schedule the importer fills: 'machinery' or 'vehicles'. Same
   // dialog, CSV parser and PDF reader; only the fields and wording change.
   const [machImportTarget, setMachImportTarget] = useState('machinery');
@@ -13841,23 +13847,36 @@ Rules:
         const rows = parseMachineryCSV(text, machImportTarget);
         setMachImportRows(rows); setMachImportStatus('');
       } else if (name.endsWith('.pdf') || file.type === 'application/pdf') {
-        if (file.size > 10 * 1024 * 1024) throw new Error('PDF larger than 10MB — split it first.');
-        const reader = new FileReader();
-        const dataUrl = await new Promise((resolve, reject) => {
-          reader.onload = () => resolve(reader.result);
-          reader.onerror = reject;
-          reader.readAsDataURL(file);
-        });
-        const b64 = String(dataUrl).split(',')[1] || '';
-        const { rows, partial } = await extractMachineryFromPDF(b64, machImportTarget);
-        setMachImportRows(rows);
-        setMachImportStatus(partial
-          ? `error:Only the first ${rows.length} item${rows.length === 1 ? '' : 's'} could be read before the reply ran out of room. Check the list against the PDF and add the rest, or split the PDF and import the remaining pages.`
+        if (file.size > 40 * 1024 * 1024) throw new Error('PDF larger than 40MB — split it first.');
+        // Netlify refuses requests over 6 MB ("Server returned 413"), so a
+        // large PDF is sent a few pages at a time and the rows combined.
+        const pieces = await splitPdfForUpload(file);
+        const rows = [];
+        const notes = [];
+        for (let i = 0; i < pieces.length; i++) {
+          const pc = pieces[i];
+          const pages = pc.to ? (pc.from === pc.to ? `page ${pc.from}` : `pages ${pc.from}–${pc.to}`) : '';
+          if (pieces.length > 1) setMachImportPart(`part ${i + 1} of ${pieces.length} (${pages})`);
+          try {
+            const res = await extractMachineryFromPDF(bytesToBase64(pc.bytes), machImportTarget);
+            rows.push(...res.rows);
+            setMachImportRows([...rows]);
+            if (res.partial) notes.push(pieces.length > 1 ? `${pages} was only partly read` : 'the list was only partly read');
+          } catch (e) {
+            if (pieces.length === 1) throw e;
+            notes.push(`${pages} could not be read (${e.message || e})`);
+          }
+        }
+        setMachImportPart('');
+        if (!rows.length && notes.length) throw new Error('Nothing could be read: ' + notes.join('; ') + '.');
+        setMachImportStatus(notes.length
+          ? `error:Some of the PDF may be missing: ${notes.join('; ')}. Check the list against the PDF and add anything missing.`
           : '');
       } else {
         throw new Error('Unsupported file type — use CSV or PDF.');
       }
     } catch (e) {
+      setMachImportPart('');
       setMachImportStatus('error:' + (e.message || e));
     }
   };
@@ -17275,7 +17294,7 @@ ${anyDepr ? '<div class="foot">Net = stated Value × (1 − lender Depreciation 
 
                 {machImportStatus === 'extracting' && (
                   <div style={{fontSize:13,color:'#1d4ed8',padding:'10px 14px',background:'#eff6ff',borderRadius:6,marginBottom:10}}>
-                    Extracting {isVehImport ? 'vehicles' : 'equipment'}… {machImportFile?.name?.toLowerCase().endsWith('.pdf') ? 'Claude is reading the PDF.' : ''}
+                    Extracting {isVehImport ? 'vehicles' : 'equipment'}… {machImportFile?.name?.toLowerCase().endsWith('.pdf') ? `Claude is reading the PDF${machImportPart ? ' — ' + machImportPart : ''}.` : ''}
                   </div>
                 )}
                 {machImportStatus.startsWith('error:') && (
@@ -18493,7 +18512,7 @@ ${anyDepr ? '<div class="foot">Net = stated Value × (1 − lender Depreciation 
             )}
             {machImportStatus === 'extracting' && (
               <div style={{fontSize:13,color:'#1d4ed8',padding:'10px 14px',background:'#eff6ff',borderRadius:6,marginBottom:10}}>
-                Extracting {isVehImport ? 'vehicles' : 'equipment'}… {machImportFile?.name?.toLowerCase().endsWith('.pdf') ? 'Claude is reading the PDF.' : ''}
+                Extracting {isVehImport ? 'vehicles' : 'equipment'}… {machImportFile?.name?.toLowerCase().endsWith('.pdf') ? `Claude is reading the PDF${machImportPart ? ' — ' + machImportPart : ''}.` : ''}
               </div>
             )}
             {machImportStatus.startsWith('error:') && (
