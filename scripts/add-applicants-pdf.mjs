@@ -253,6 +253,59 @@ form.acroForm.dict.set(PDFName.of('NeedAppearances'), doc.context.obj(false));
   }
 }
 
+// Tab order. The pages tab through their fields in the order the page
+// lists them (/Tabs /W), so list them in reading order: row by row, left to
+// right, except in the borrower section, which goes one borrower at a time
+// (Applicant, then Co-Applicant, Co-Applicant 2, Co-Applicant 3).
+{
+  const K = (n) => PDFName.of(n);
+  const nameOf = (d) => {
+    for (let n = d; n; n = n.lookup(K('Parent'))) { const t = n.lookup(K('T')); if (t) return t.decodeText(); }
+    return '';
+  };
+  const rectOf = (d) => d.lookup(K('Rect')).asArray().map((n) => n.asNumber());
+  const indTop = rectOf(form.getField('Name').acroField.dict).at(3) + 2;
+  const pair2Top = rectOf(form.getField('Co-Applicant 2 Name').acroField.dict).at(3) + 2;
+  const indBottom = rectOf(form.getField('Co-Applicant 3 Email Address').acroField.dict).at(1) - 2;
+  for (const [pi, pg] of doc.getPages().entries()) {
+    const annots = pg.node.Annots();
+    const items = annots.asArray().map((ref) => {
+      const d = doc.context.lookup(ref), [x1, y1, x2, y2] = rectOf(d);
+      return { ref, x: x1, top: y2, name: nameOf(d) };
+    });
+    const inBorrowers = (it) => pi === 0 && it.top <= indTop && it.top >= indBottom && it.x > 100;
+    // rows: anything within 4pt of a row's top edge is on that row
+    const rowOrder = (list) => {
+      const sorted = [...list].sort((a, b) => b.top - a.top);
+      const rows = [];
+      for (const it of sorted) {
+        const row = rows.at(-1);
+        if (row && row[0].top - it.top < 4) row.push(it); else rows.push([it]);
+      }
+      return rows.flatMap((row) => row.sort((a, b) => a.x - b.x));
+    };
+    const borrowers = items.filter(inBorrowers);
+    const rest = items.filter((it) => !inBorrowers(it));
+    const byPerson = [...borrowers].sort((a, b) => {
+      const pa = a.top > pair2Top ? 0 : 1, pb = b.top > pair2Top ? 0 : 1;
+      if (pa !== pb) return pa - pb;
+      const ca = a.x < 293 ? 0 : 1, cb = b.x < 293 ? 0 : 1;
+      return ca - cb || b.top - a.top;
+    });
+    // the borrower blanks go where the section starts in the page's reading order
+    const ordered = [];
+    let placed = false;
+    for (const it of rowOrder(rest)) {
+      if (!placed && borrowers.length && it.top < indTop) { ordered.push(...byPerson); placed = true; }
+      ordered.push(it);
+    }
+    if (!placed) ordered.push(...byPerson);
+    pg.node.set(K('Annots'), doc.context.obj(ordered.map((it) => it.ref)));
+    pg.node.set(K('Tabs'), K('W'));
+    if (process.env.SHOW_TABS) console.log(`page ${pi + 1}:`, ordered.map((it) => it.name).join(' | '));
+  }
+}
+
 doc.setTitle('Commercial Loan Application'); doc.setAuthor(''); doc.setProducer(''); doc.setCreator('');
 fs.writeFileSync(out, await doc.save({ updateFieldAppearances: false, useObjectStreams: false }));
 console.log('ok');
