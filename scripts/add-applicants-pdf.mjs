@@ -190,10 +190,19 @@ for (const pg of doc.getPages()) {
     const N = d.lookup(PDFName.of('AP'))?.lookup(PDFName.of('N'));
     if (!(N instanceof PDFDict)) continue;
     const f = (v) => v.toFixed(2);
-    const check = `q 0 g 0 G 0.45 w 1 J 1 j ${f(w * 0.22)} ${f(h * 0.52)} m ${f(w * 0.42)} ${f(h * 0.26)} l ${f(w * 0.80)} ${f(h * 0.80)} l S Q`;
+    const check = `q 0 g 0 G 0.65 w 1 J 1 j ${f(w * 0.22)} ${f(h * 0.52)} m ${f(w * 0.42)} ${f(h * 0.26)} l ${f(w * 0.80)} ${f(h * 0.80)} l S Q`;
     const dict = { Type: 'XObject', Subtype: 'Form', BBox: [0, 0, w, h] };
     for (const key of N.keys())
       N.set(key, doc.context.register(doc.context.stream(key === PDFName.of('Off') ? ' ' : check, dict)));
+    // A plain checkbox whose "on" state is named Yes gets redrawn as a heavy
+    // blob by PDF Reader Pro; the ones named On keep this check. Radio
+    // groups (their states name the group) are left as they are.
+    const yes = N.get(PDFName.of('Yes'));
+    if (yes && N.keys().length === 2) {
+      N.delete(PDFName.of('Yes')); N.set(PDFName.of('On'), yes);
+      d.set(PDFName.of('AS'), PDFName.of('Off'));
+      if (d.get(PDFName.of('V'))) d.set(PDFName.of('V'), PDFName.of('Off'));
+    }
     // no field border or fill (the page draws the square), and no font glyph
     // for viewers that rebuild appearances
     // Viewers that draw their own checkmark (ignoring the one above) take
