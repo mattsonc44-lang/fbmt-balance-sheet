@@ -267,6 +267,7 @@ form.acroForm.dict.set(PDFName.of('NeedAppearances'), doc.context.obj(false));
   const indTop = rectOf(form.getField('Name').acroField.dict).at(3) + 2;
   const pair2Top = rectOf(form.getField('Co-Applicant 2 Name').acroField.dict).at(3) + 2;
   const indBottom = rectOf(form.getField('Co-Applicant 3 Email Address').acroField.dict).at(1) - 2;
+  const tabOrder = [];
   for (const [pi, pg] of doc.getPages().entries()) {
     const annots = pg.node.Annots();
     const items = annots.asArray().map((ref) => {
@@ -301,9 +302,29 @@ form.acroForm.dict.set(PDFName.of('NeedAppearances'), doc.context.obj(false));
     }
     if (!placed) ordered.push(...byPerson);
     pg.node.set(K('Annots'), doc.context.obj(ordered.map((it) => it.ref)));
-    pg.node.set(K('Tabs'), K('W'));
+    // /Tabs /W (PDF 2.0) isn't understood everywhere; with no /Tabs, readers
+    // tab in the order the page lists its fields
+    pg.node.delete(K('Tabs'));
+    tabOrder.push(...ordered);
     if (process.env.SHOW_TABS) console.log(`page ${pi + 1}:`, ordered.map((it) => it.name).join(' | '));
   }
+  // Some readers (PDF Reader Pro among them, it seems) tab through the form's
+  // field list instead, so put that list in the same order. A radio group is
+  // one field with two buttons; it goes where its first button is.
+  const fieldsArr = form.acroForm.dict.lookup(K('Fields'));
+  const topField = (ref) => {
+    let d = doc.context.lookup(ref);
+    for (let p = d.lookup(K('Parent')); p; p = d.lookup(K('Parent'))) d = p;
+    return d;
+  };
+  const seen = new Set(), newFields = [];
+  for (const it of tabOrder) {
+    const top = topField(it.ref);
+    const ref = fieldsArr.asArray().find((r) => doc.context.lookup(r) === top);
+    if (ref && !seen.has(ref.toString())) { seen.add(ref.toString()); newFields.push(ref); }
+  }
+  for (const r of fieldsArr.asArray()) if (!seen.has(r.toString())) newFields.push(r);
+  form.acroForm.dict.set(K('Fields'), doc.context.obj(newFields));
 }
 
 doc.setTitle('Commercial Loan Application'); doc.setAuthor(''); doc.setProducer(''); doc.setCreator('');
