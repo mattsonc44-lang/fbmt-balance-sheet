@@ -206,6 +206,42 @@ for (const pg of doc.getPages()) {
 }
 form.acroForm.dict.set(PDFName.of('NeedAppearances'), doc.context.obj(false));
 
+// Fields made here come out as a field with one separate widget, and the
+// field carries a placeholder font ("/dummy__noop") that some apps (PDF
+// Reader Pro) then use to redraw the box as a solid blob. Build each one the
+// way the form's own fields are: one dictionary that is both field and
+// widget, with a real font, and an "On" state like the originals.
+{
+  const K = (n) => PDFName.of(n);
+  const fieldsArr = form.acroForm.dict.lookup(K('Fields'));
+  const pageOf = new Map();
+  for (const pg of doc.getPages())
+    for (const r of pg.node.Annots()?.asArray() ?? []) pageOf.set(r.toString(), pg);
+  for (let i = 0; i < fieldsArr.size(); i++) {
+    const fref = fieldsArr.get(i), f = doc.context.lookup(fref);
+    const kids = f.lookup(K('Kids'));
+    const da = f.lookup(K('DA'));
+    if (!kids || kids.size() !== 1 || !da || !da.toString().includes('dummy__noop')) continue;
+    const wref = kids.get(0), w = doc.context.lookup(wref);
+    const pg = pageOf.get(wref.toString());
+    for (const [k, v] of w.entries()) if (k !== K('Parent') && k !== K('BS')) f.set(k, v);
+    f.delete(K('Kids'));
+    f.set(K('P'), pg.ref);
+    const isBox = f.lookup(K('FT')) === K('Btn');
+    f.set(K('DA'), PDFString.of(isBox ? '/ZaDb 6 Tf 0 g' : '/Helv 0 Tf 0 g'));
+    if (isBox) {
+      const N = f.lookup(K('AP')).lookup(K('N'));
+      const on = N.get(K('Yes'));
+      if (on) { N.delete(K('Yes')); N.set(K('On'), on); }
+      f.delete(K('V'));
+      f.set(K('AS'), K('Off'));
+    }
+    const annots = pg.node.Annots();
+    for (let j = 0; j < annots.size(); j++) if (annots.get(j).toString() === wref.toString()) annots.set(j, fref);
+    doc.context.delete(wref);
+  }
+}
+
 doc.setTitle('Commercial Loan Application'); doc.setAuthor(''); doc.setProducer(''); doc.setCreator('');
 fs.writeFileSync(out, await doc.save({ updateFieldAppearances: false, useObjectStreams: false }));
 console.log('ok');
