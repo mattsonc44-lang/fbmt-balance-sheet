@@ -252,6 +252,28 @@ form.acroForm.dict.set(PDFName.of('NeedAppearances'), doc.context.obj(false));
   }
 }
 
+// The form's own blanks are 12-14pt tall with auto-sized text, room for
+// two small lines; PDF Reader Pro treats them as multi-line and Tab types a
+// tab there instead of moving on. Every blank becomes as short as the ones
+// added here (which Tab leaves), resting on its line, so all are one-line.
+for (const pg of doc.getPages()) {
+  for (const ref of pg.node.Annots()?.asArray() ?? []) {
+    const d = doc.context.lookup(ref);
+    let ft;
+    for (let n = d; n && !ft; n = n.lookup(PDFName.of('Parent'))) ft = n.lookup(PDFName.of('FT'));
+    if (ft !== PDFName.of('Tx')) continue;
+    // a few (Purpose of Loan, the collateral lines) are marked multi-line
+    const ff = d.lookup(PDFName.of('Ff'));
+    if (ff && ff.asNumber() & 4096) d.set(PDFName.of('Ff'), doc.context.obj(ff.asNumber() & ~4096));
+    const [x1, y1, x2, y2] = d.lookup(PDFName.of('Rect')).asArray().map((n) => n.asNumber());
+    if (y2 - y1 <= 9) continue;
+    const h = 9;
+    d.set(PDFName.of('Rect'), doc.context.obj([x1, y1, x2, y1 + h]));
+    const ap = doc.context.register(doc.context.stream('', { Type: 'XObject', Subtype: 'Form', BBox: [0, 0, x2 - x1, h] }));
+    d.set(PDFName.of('AP'), doc.context.obj({ N: ap }));
+  }
+}
+
 // Tab order: row by row, left to right, which is also the order apps work
 // out for themselves from the layout. Each borrower's lines hold only that
 // borrower's blanks, so this goes one borrower at a time. The page and the
