@@ -1,0 +1,433 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Commercial Loan Application</title>
+<link rel="icon" href="/favicon.ico">
+<style>
+  :root { --ink:#000; --fill:#0b2d6b; --red:#e00000; --line:#444; }
+  * { box-sizing:border-box; }
+  html,body { margin:0; }
+  body { background:#e9e6e6; font-family:Arial, Helvetica, sans-serif; color:var(--ink); }
+
+  /* ---------- screen-only control bar ---------- */
+  .controls { position:sticky; top:0; z-index:10; background:#6B0E1E; color:#fff;
+    padding:10px 16px; display:flex; flex-wrap:wrap; gap:14px 26px; align-items:center;
+    box-shadow:0 2px 8px rgba(0,0,0,.25); font-size:14px; }
+  .controls .grp { display:flex; align-items:center; gap:8px; }
+  .controls .lbl { font-weight:700; opacity:.9; }
+  .seg { display:inline-flex; border:1px solid rgba(255,255,255,.55); border-radius:6px; overflow:hidden; }
+  .seg button { background:transparent; color:#fff; border:0; padding:6px 12px; font:inherit; cursor:pointer; }
+  .seg button + button { border-left:1px solid rgba(255,255,255,.35); }
+  .seg button.on { background:#fff; color:#6B0E1E; font-weight:700; }
+  .step { display:inline-flex; align-items:center; gap:6px; }
+  .step button { width:28px; height:28px; border-radius:6px; border:1px solid rgba(255,255,255,.55);
+    background:transparent; color:#fff; font-size:16px; cursor:pointer; }
+  .step span { min-width:18px; text-align:center; font-weight:700; }
+  .actions { margin-left:auto; display:flex; gap:8px; }
+  .actions button { border:0; border-radius:6px; padding:8px 14px; font:inherit; font-weight:700; cursor:pointer; }
+  .btn-print { background:#fff; color:#6B0E1E; }
+  .btn-clear { background:transparent; color:#fff; border:1px solid rgba(255,255,255,.55) !important; }
+
+  /* ---------- the paper ---------- */
+  .page { width:8.5in; min-height:14in; margin:20px auto; background:#fff; padding:.45in .45in .4in;
+    box-shadow:0 2px 14px rgba(0,0,0,.18); position:relative; font-size:9.6pt; }
+  .bar { background:#000; color:#fff; text-align:center; font-weight:700; font-size:11pt;
+    padding:2px 0 1px; margin:12px 0 6px; letter-spacing:.2px; }
+  .bar small { display:block; font-weight:400; font-style:italic; font-size:10pt; }
+  .bar.title { font-size:15pt; position:relative; padding:5px 0; margin-top:0; }
+  .bar.title img { position:absolute; right:4px; top:3px; height:34px; }
+  b, .b { font-weight:700; }
+
+  input[type=text], textarea { font:inherit; color:var(--fill); background:transparent; border:0;
+    border-bottom:1px solid var(--line); padding:1px 3px; outline:none; min-width:0; }
+  input[type=text]:focus, textarea:focus { background:#fff8d6; }
+  input[type=checkbox] { appearance:none; -webkit-appearance:none; width:11px; height:11px; margin:0 4px 0 6px;
+    border:1px solid #000; vertical-align:-1px; cursor:pointer; position:relative; background:#fff; }
+  input[type=checkbox]:checked::after { content:"✓"; position:absolute; left:0; top:-4px; font-size:12px; color:var(--fill); font-weight:700; }
+
+  .row { display:flex; align-items:flex-end; gap:6px; margin:3px 0; }
+  .row > .k { font-weight:700; white-space:nowrap; }
+  .row > input { flex:1; }
+  .w-lbl { min-width:1.25in; flex:none !important; }
+  .note-i { font-style:italic; font-weight:700; padding-left:1.25in; margin:4px 0 0; }
+
+  /* header */
+  .head { display:flex; gap:12px; align-items:flex-start; margin-bottom:2px; }
+  .head .logo { width:2.0in; flex:none; }
+  .head .logo img { width:100%; display:block; }
+  .head .right { flex:1; text-align:center; font-size:10pt; }
+  .recv { font-weight:700; margin:2px 0 12px; }
+  .recv input { width:1.4in; }
+  .joint-ask { margin:0 0 6px; }
+  .initials { display:flex; justify-content:center; gap:12px; flex-wrap:nowrap; }
+  .initials .ini { text-align:center; font-weight:700; }
+  .initials .ini input { width:1.1in; text-align:center; display:block; margin:16px auto 1px; border-bottom-color:#000; }
+  .phone-intent { color:var(--red); font-weight:700; font-size:8.3pt; margin-top:4px;
+    display:flex; flex-wrap:wrap; justify-content:flex-end; gap:2px 10px; }
+  .phone-intent label { white-space:nowrap; }
+
+  /* officers */
+  .officers { width:100%; border-collapse:separate; border-spacing:14px 0; margin:0 -14px; }
+  .officers th { font-weight:700; font-size:9.6pt; padding:0; }
+  .officers td { padding:2px 0; }
+  .officers input { width:100%; }
+
+  /* individuals */
+  .pair { display:grid; grid-template-columns:1fr 1fr; column-gap:14px; }
+  .pair .cell .k { font-weight:700; }
+  .pair .cell .row { margin:2px 0; }
+  .pair .hdr { font-weight:700; margin-top:6px; }
+
+  /* yes/no */
+  .yn { width:100%; border-collapse:collapse; font-weight:700; }
+  .yn td { padding:1px 0; vertical-align:top; }
+  .yn td.c { width:.95in; white-space:nowrap; }
+  .emp { font-weight:700; margin-top:10px; }
+  .emp input { width:.7in; }
+
+  .refs .row .k { width:1.25in; }
+  .refs .row .ph { width:.65in; margin-left:14px; }
+
+  /* page 2 */
+  .lined { display:block; width:100%; margin:2px 0; }
+  .center-b { text-align:center; font-weight:700; margin:14px 0 6px; }
+  .italic-note { font-style:italic; font-weight:700; margin:14px 0 12px; line-height:1.3; }
+  .coll { width:100%; border-collapse:collapse; }
+  .coll th { font-weight:700; padding-bottom:4px; }
+  .coll td { padding:2px 0; }
+  .coll td.dol { width:.18in; text-align:right; font-weight:700; padding-right:4px; }
+  .coll td.val { width:1.8in; }
+  .coll input { width:100%; }
+  ol.provide { margin:4px 0 0 0; padding-left:.55in; font-weight:700; font-size:10.4pt; line-height:1.25; }
+  .ack p { font-weight:700; font-size:7.7pt; margin:8px 0; line-height:1.25; }
+  .sig { display:flex; gap:18px; margin-top:22px; align-items:flex-start; }
+  .sig .s { flex:1; border-top:1px solid #000; padding-top:3px; display:flex; gap:8px; align-items:baseline; }
+  .sig .s .red { color:var(--red); font-size:8.3pt; font-weight:700; }
+  .sig .d { width:2.1in; border-top:1px solid #000; padding-top:3px; font-weight:700; }
+  .sig .name { display:block; font-size:8pt; font-weight:400; color:#555; }
+  .bank { margin-top:60px; }
+  .bank .t { text-align:center; font-weight:700; font-size:10.5pt; margin-bottom:18px; }
+  .bank .body { padding-left:.45in; font-size:10.5pt; line-height:1.4; }
+  .bank .body input[type=text] { width:1in; }
+  .footer { position:absolute; left:.45in; bottom:.35in; font-size:6.5pt; line-height:1.2; }
+
+  .addrow { font-size:11px; border:1px dashed #999; background:#fafafa; color:#555; border-radius:4px;
+    padding:2px 8px; cursor:pointer; margin-top:4px; }
+
+  .hide { display:none !important; }
+
+  @page { size:8.5in 14in; margin:0; }
+  @media print {
+    body { background:#fff; }
+    .controls, .addrow, .screen-only { display:none !important; }
+    .page { margin:0; box-shadow:none; page-break-after:always; break-after:page; }
+    .page:last-child { page-break-after:auto; break-after:auto; }
+    input[type=text]:focus, textarea:focus { background:transparent; }
+    * { -webkit-print-color-adjust:exact; print-color-adjust:exact; }
+  }
+  @media screen and (max-width: 8.6in) {
+    .page { margin:10px 0; }
+    body { overflow-x:auto; }
+  }
+</style>
+</head>
+<body>
+
+<!-- ======================= CONTROL BAR (not printed) ======================= -->
+<div class="controls">
+  <div class="grp">
+    <span class="lbl">Applicant type</span>
+    <div class="seg" id="modeSeg">
+      <button data-mode="business">Business Entity</button>
+      <button data-mode="individual">Individual / Sole Prop.</button>
+      <button data-mode="both">Both</button>
+    </div>
+  </div>
+  <div class="grp" id="ctlBiz">
+    <span class="lbl">Business entities</span>
+    <div class="step"><button data-step="biz" data-d="-1">−</button><span id="nBiz">1</span><button data-step="biz" data-d="1">+</button></div>
+  </div>
+  <div class="grp" id="ctlInd">
+    <span class="lbl">Individual applicants</span>
+    <div class="step"><button data-step="ind" data-d="-1">−</button><span id="nInd">2</span><button data-step="ind" data-d="1">+</button></div>
+  </div>
+  <div class="grp" id="ctlOff">
+    <span class="lbl">Officer rows</span>
+    <div class="step"><button data-step="off" data-d="-1">−</button><span id="nOff">4</span><button data-step="off" data-d="1">+</button></div>
+  </div>
+  <div class="actions">
+    <button class="btn-clear" id="btnClear">Clear form</button>
+    <button class="btn-print" onclick="window.print()">Print / Save PDF</button>
+  </div>
+</div>
+
+<!-- ============================== PAGE 1 ============================== -->
+<div class="page" id="page1">
+  <div class="bar title">COMMERCIAL LOAN APPLICATION<img src="glacier-logo.png" alt="Glacier Family of Banks"></div>
+
+  <div class="head">
+    <div class="logo"><img src="fbmt-logo.png" alt="First Bank of Montana, Division of Glacier Bank"></div>
+    <div class="right">
+      <div class="recv">Application Received Date: <input type="text"></div>
+      <div id="jointBlock">
+        <div class="joint-ask">If more than one applicant is applying for financing, indicate<br>if you are applying jointly by initialing below</div>
+        <div class="initials" id="initials"></div>
+      </div>
+    </div>
+  </div>
+  <div class="phone-intent" id="phoneIntent"></div>
+
+  <!-- ---------- BUSINESS ENTITY (one block per entity) ---------- -->
+  <div id="bizWrap"></div>
+
+  <!-- ---------- OFFICERS ---------- -->
+  <div id="officersSec">
+    <div class="bar">OFFICERS / PARTNERS / MEMBERS<small>Only to be completed if the applicant is a Business Entity</small></div>
+    <table class="officers">
+      <colgroup><col style="width:37%"><col style="width:19%"><col style="width:13%"><col style="width:19%"></colgroup>
+      <thead><tr><th>Name</th><th>% of Ownership</th><th>Title</th><th>Social Security #</th></tr></thead>
+      <tbody id="offBody"></tbody>
+    </table>
+  </div>
+
+  <!-- ---------- INDIVIDUAL ---------- -->
+  <div id="indSec">
+    <div class="bar" style="margin-bottom:2px">APPLICANT – INDIVIDUAL OR SOLE PROPRIETOR</div>
+    <div class="b" style="margin-bottom:8px">Is your business a <label><input type="checkbox">Sole Prop.</label> <label><input type="checkbox">Business Individual(s)</label></div>
+    <div id="indNames"></div>
+    <div class="row"><span class="k">DBA Business Name, If applicable:</span><input type="text"></div>
+    <div class="row"><span class="k w-lbl">Mailing Address:</span><input type="text"></div>
+    <div class="row"><span class="k w-lbl">Physical Address:</span><input type="text"></div>
+    <div class="row"><span class="k w-lbl">City/State/Zip:</span><input type="text"></div>
+    <div id="indSsn"></div>
+    <div class="row"><span class="k w-lbl">Business Phone:</span><input type="text" style="flex:.8"><span class="k" style="margin-left:10px">Cell Phone:</span><input type="text" style="flex:.8"><span class="k" style="margin-left:10px">Fax Number:</span><input type="text" style="flex:.7"></div>
+    <div class="row"><span class="k w-lbl">Email Address:</span><input type="text"></div>
+  </div>
+
+  <!-- ---------- INFORMATION ABOUT YOUR BUSINESS ---------- -->
+  <div class="bar">INFORMATION ABOUT YOUR BUSINESS</div>
+  <table class="yn">
+    <tr><td>Are you current on all Payroll, Income and Property Taxes?</td><td class="c"><label><input type="checkbox" data-yn="1">Yes</label></td><td class="c"><label><input type="checkbox" data-yn="1">No</label></td></tr>
+    <tr><td>Is your business registered with the Secretary of State?</td><td class="c"><label><input type="checkbox" data-yn="2">Yes</label></td><td class="c"><label><input type="checkbox" data-yn="2">No</label></td></tr>
+    <tr><td>Is the business or any members a defendant in a suit or legal action?</td><td class="c"><label><input type="checkbox" data-yn="3">Yes</label></td><td class="c"><label><input type="checkbox" data-yn="3">No</label></td></tr>
+    <tr><td>Has the business or any members gone through bankruptcy or has a judgment against them?</td><td class="c"><label><input type="checkbox" data-yn="4">Yes</label></td><td class="c"><label><input type="checkbox" data-yn="4">No</label></td></tr>
+  </table>
+  <div class="emp">Number of Employees (including subsidiaries and affiliates):<br>
+    At Time of Application <input type="text"> If loan is Approved <input type="text"> Subsidiaries or Affiliates <input type="text"></div>
+
+  <div class="bar" style="margin-top:16px;margin-bottom:2px">PROFESSIONALS AND REFERENCES:</div>
+  <div class="b" style="margin-bottom:10px">I hereby authorize Lender to contact the below listed references</div>
+  <div class="refs">
+    <div class="row"><span class="k">Accountant:</span><input type="text"><span class="k ph">Phone #:</span><input type="text" style="flex:.6"></div>
+    <div class="row"><span class="k">Attorney:</span><input type="text"><span class="k ph">Phone #:</span><input type="text" style="flex:.6"></div>
+    <div class="row"><span class="k">Insurance Agent:</span><input type="text"><span class="k ph">Phone #:</span><input type="text" style="flex:.6"></div>
+    <div class="row"><span class="k">Trade Reference:</span><input type="text"><span class="k ph">Phone #:</span><input type="text" style="flex:.6"></div>
+    <div class="row"><span class="k">Trade Reference:</span><input type="text"><span class="k ph">Phone #:</span><input type="text" style="flex:.6"></div>
+  </div>
+</div>
+
+<!-- ============================== PAGE 2 ============================== -->
+<div class="page" id="page2">
+  <div class="bar" style="margin-top:0">LOAN REQUEST</div>
+  <div class="row"><span class="k" style="width:.85in">Amount&nbsp;&nbsp;&nbsp;&nbsp;$</span><input type="text" style="flex:1.1"><span class="k" style="margin-left:10px">Term:</span><input type="text" style="flex:1.3"></div>
+  <div class="row"><span class="k">Purpose of Loan:</span><input type="text"></div>
+  <input type="text" class="lined">
+  <div class="row"><span class="k">Source of Repayment:</span><input type="text"></div>
+  <div class="center-b">Type of Collateral Offered</div>
+  <input type="text" class="lined"><input type="text" class="lined">
+
+  <div class="italic-note">If the purpose of this credit is the purchase, refinance, or improve a residential dwelling, manufactured home park or multi family dwelling and the applicant is a natural person, go to the Demographic Information Section.</div>
+
+  <table class="coll">
+    <thead><tr><th>Collateral Description or Address</th><th></th><th>Estimated Value</th></tr></thead>
+    <tbody id="collBody"></tbody>
+  </table>
+  <button class="addrow" id="addColl">+ Add collateral line</button>
+
+  <div class="b" style="margin:18px 0 0;font-size:10.4pt">In addition – Please provide the following:</div>
+  <ol class="provide">
+    <li>Business Financial Statements (Balance Sheet &amp; Income Statements) for the last three fiscal years and year-to-date information.</li>
+    <li>Business Federal Tax Returns for past three years.</li>
+    <li>Current personal financial statement and past three years Federal Tax Returns on each 20% or greater owner.&nbsp; Please provide the complete return with all schedules and attachments, including form K-1’s.</li>
+    <li>Projections for the next twelve months.</li>
+    <li>Any additional information you feel is material in providing us information concerning your loan request.</li>
+  </ol>
+
+  <div class="bar" style="margin-top:12px">ACKNOWLEDGEMENT AND AGREEMENT</div>
+  <div class="ack">
+    <p>Pursuant to the National Privacy Law that took effect July 1, 2001, I authorize Glacier Bank to obtain verification of any information needed to complete my loan request. This information includes but is not limited to my bank account, other assets, employment earning record and the need to order a consumer credit report. I further authorize anyone to accept a photocopy or facsimile of this document as his or her authorization to release such information, including detailed payoff information, to Glacier Bank.</p>
+    <p>Right to Receive a copy of Appraisal &amp; Valuations for 1<sup>st</sup> Lien Dwelling secured transactions (Required under 12 CFR § 1002.14). We may order an appraisal to determine the property’s value and charge you for this appraisal. We will promptly give you a copy of any appraisal, even if your loan does not close.&nbsp; You can pay for an additional appraisal for your own use at your own cost.</p>
+    <p>Everything that I/we have stated in this application is correct to the best of my/our knowledge.&nbsp; I/We understand that you will retain this application whether or not my/our request is approved.</p>
+  </div>
+
+  <div id="sigs" style="margin-top:20px"></div>
+
+  <div class="bank">
+    <div class="t">FOR BANK&nbsp; USE ONLY</div>
+    <div class="body">
+      This information was provided: <label><input type="checkbox" data-yn="via">Face to Face Interview</label> <label><input type="checkbox" data-yn="via">Phone Interview</label><br>
+      <label><input type="checkbox" data-yn="via">Applicant Submitted by Fax or Mail</label> <label><input type="checkbox" data-yn="via">Applicant Submitted via Email or Internet</label>
+      <div style="margin-top:22px">Originator NMLS ID:<input type="text" style="border-bottom-color:#000"></div>
+      <div style="font-size:7.5pt">NMLS ID (if currently registered in the NMLS registry)</div>
+    </div>
+  </div>
+
+  <div class="footer">Glacier Bank Commercial Loan Application<br>Revised 2021 06</div>
+</div>
+
+<script>
+(function () {
+  // Nothing typed here is saved anywhere: the form holds SSNs, so it lives
+  // only in this tab. Print / Save PDF is how a filled copy is kept.
+  var MAX = 4;
+  var state = { mode: 'both', biz: 1, ind: 2, off: 4 };
+  var LABELS = ['Applicant', 'Co-Applicant', 'Co-Applicant 2', 'Co-Applicant 3',
+                'Co-Applicant 4', 'Co-Applicant 5', 'Co-Applicant 6', 'Co-Applicant 7'];
+  var POSS = ['Applicants', 'Co-Applicant’s', 'Co-Applicant 2’s', 'Co-Applicant 3’s'];
+
+  function el(html) { var t = document.createElement('template'); t.innerHTML = html.trim(); return t.content.firstChild; }
+  function $(id) { return document.getElementById(id); }
+
+  // ---------- build every block once (hidden ones keep what was typed) ----------
+  function bizBlock(i) {
+    var title = i === 0 ? 'APPLICANT – BUSINESS ENTITY' : 'CO-APPLICANT – BUSINESS ENTITY';
+    return el(
+      '<div class="biz" data-i="' + i + '">' +
+      '<div class="bar">' + title + '</div>' +
+      '<div class="b" style="margin:4px 0 10px">Is your business a <label><input type="checkbox">Corporation</label><label><input type="checkbox">LLC</label><label><input type="checkbox">LLP</label><label><input type="checkbox">Partnership</label> <label><input type="checkbox">Trust</label></div>' +
+      '<div class="row"><span class="k w-lbl">Legal Business Name:</span><input type="text"></div>' +
+      '<div class="row"><span class="k w-lbl">Mailing Address:</span><input type="text"></div>' +
+      '<div class="note-i">Please Complete Officers/Partners/Members Section as applicable</div>' +
+      '<div class="row"><span class="k w-lbl">Physical Address:</span><input type="text"></div>' +
+      '<div class="row"><span class="k w-lbl">City/State/Zip:</span><input type="text"></div>' +
+      '<div class="row"><span class="k w-lbl">Tax ID#:</span><input type="text" style="flex:none;width:1.4in"></div>' +
+      '<div class="row" style="margin-top:10px"><span class="k w-lbl">Business Phone:</span><input type="text" style="flex:.8"><span class="k" style="margin-left:10px">Cell Phone:</span><input type="text" style="flex:.8"><span class="k" style="margin-left:10px">Fax Number:</span><input type="text" style="flex:.7"></div>' +
+      '<div class="row"><span class="k w-lbl">Email Address:</span><input type="text"></div>' +
+      '</div>');
+  }
+  for (var b = 0; b < MAX; b++) $('bizWrap').appendChild(bizBlock(b));
+
+  function offRow() { return el('<tr><td><input type="text"></td><td><input type="text"></td><td><input type="text"></td><td><input type="text"></td></tr>'); }
+  for (var o = 0; o < 12; o++) $('offBody').appendChild(offRow());
+
+  // Individuals: Name/Birthdate pairs on top, SSN pairs below, as on the paper form.
+  for (var p = 0; p < MAX; p += 2) {
+    $('indNames').appendChild(el(
+      '<div class="pair ind-pair" data-p="' + p + '">' +
+        [p, p + 1].map(function (i) {
+          var L = LABELS[i];
+          return '<div class="cell" data-i="' + i + '"><div class="hdr">' + L + '</div>' +
+            '<div class="row"><span class="k">Name:</span><input type="text"></div>' +
+            '<div class="row"><span class="k">' + L + (i === 0 ? ' Birthdate:' : ' Birthdate') + '</span><input type="text"></div></div>';
+        }).join('') + '</div>'));
+    $('indSsn').appendChild(el(
+      '<div class="pair ind-pair" data-p="' + p + '">' +
+        [p, p + 1].map(function (i) {
+          return '<div class="cell" data-i="' + i + '"><div class="row"><span class="k">' + POSS[i] + ' SSN#</span><input type="text"></div></div>';
+        }).join('') + '</div>'));
+  }
+
+  function collRow() { return el('<tr><td><input type="text"></td><td class="dol">$</td><td class="val"><input type="text"></td></tr>'); }
+  for (var c = 0; c < 3; c++) $('collBody').appendChild(collRow());
+  $('addColl').onclick = function () { $('collBody').appendChild(collRow()); };
+
+  // ---------- per-applicant pieces (rebuilt, but values carried over) ----------
+  function keepValues(container, build) {
+    var old = Array.prototype.map.call(container.querySelectorAll('input'), function (i) {
+      return i.type === 'checkbox' ? i.checked : i.value; });
+    container.innerHTML = ''; build();
+    Array.prototype.forEach.call(container.querySelectorAll('input'), function (i, k) {
+      if (k < old.length) { if (i.type === 'checkbox') i.checked = old[k]; else i.value = old[k]; } });
+  }
+
+  function render() {
+    var showBiz = state.mode !== 'individual', showInd = state.mode !== 'business';
+    // How many people initial and sign. With both sections showing, the
+    // business signs through its officers, so the larger count wins.
+    var total = state.mode === 'business' ? state.biz
+              : state.mode === 'individual' ? state.ind : Math.max(state.biz, state.ind);
+
+    document.querySelectorAll('#modeSeg button').forEach(function (bt) { bt.classList.toggle('on', bt.dataset.mode === state.mode); });
+    $('ctlBiz').classList.toggle('hide', !showBiz);
+    $('ctlOff').classList.toggle('hide', !showBiz);
+    $('ctlInd').classList.toggle('hide', !showInd);
+    $('nBiz').textContent = state.biz; $('nInd').textContent = state.ind; $('nOff').textContent = state.off;
+
+    // business blocks
+    document.querySelectorAll('#bizWrap .biz').forEach(function (d, i) { d.classList.toggle('hide', !showBiz || i >= state.biz); });
+    $('officersSec').classList.toggle('hide', !showBiz);
+    Array.prototype.forEach.call($('offBody').children, function (tr, i) { tr.classList.toggle('hide', i >= state.off); });
+
+    // individual blocks
+    $('indSec').classList.toggle('hide', !showInd);
+    document.querySelectorAll('.ind-pair').forEach(function (pr) {
+      var p = +pr.dataset.p;
+      pr.classList.toggle('hide', p >= state.ind);
+      pr.querySelectorAll('.cell').forEach(function (cell) {
+        cell.style.visibility = (+cell.dataset.i < state.ind) ? '' : 'hidden';
+      });
+    });
+
+    // joint-intent initials (shown once there is more than one applicant)
+    $('jointBlock').classList.toggle('hide', total < 2);
+    $('phoneIntent').classList.toggle('hide', total < 2);
+    keepValues($('initials'), function () {
+      for (var i = 0; i < total; i++)
+        $('initials').appendChild(el('<div class="ini"><input type="text">' + LABELS[i] + '</div>'));
+    });
+    keepValues($('phoneIntent'), function () {
+      for (var i = 0; i < total; i++)
+        $('phoneIntent').appendChild(el('<label>' + LABELS[i] + ' applied for joint intent by phone<input type="checkbox"></label>'));
+    });
+
+    // signature lines: one per applicant, never fewer than the paper form's two
+    keepValues($('sigs'), function () {
+      for (var i = 0; i < Math.max(2, total); i++)
+        $('sigs').appendChild(el(
+          '<div class="sig"><div class="s"><span class="b">Applicant Signature</span>' +
+          '<span class="red">Applicant authorized their credit to be pulled by phone<input type="checkbox"></span></div>' +
+          '<div class="d">Date</div></div>'));
+    });
+  }
+
+  document.querySelectorAll('#modeSeg button').forEach(function (bt) {
+    bt.onclick = function () { state.mode = bt.dataset.mode; render(); };
+  });
+  document.querySelectorAll('[data-step]').forEach(function (bt) {
+    bt.onclick = function () {
+      var k = bt.dataset.step, d = +bt.dataset.d;
+      var lo = 1, hi = k === 'off' ? 12 : MAX;
+      state[k] = Math.min(hi, Math.max(lo, state[k] + d)); render();
+    };
+  });
+
+  // Yes / No (and "information was provided") boxes act as one choice per group.
+  document.addEventListener('change', function (e) {
+    var t = e.target, g = t.dataset && t.dataset.yn;
+    if (t.type === 'checkbox' && g && t.checked)
+      document.querySelectorAll('input[data-yn="' + g + '"]').forEach(function (x) { if (x !== t) x.checked = false; });
+  });
+
+  function anyFilled() {
+    return Array.prototype.some.call(document.querySelectorAll('.page input'), function (i) {
+      return i.type === 'checkbox' ? i.checked : i.value.trim() !== ''; });
+  }
+  $('btnClear').onclick = function () {
+    if (!anyFilled() || confirm('Clear everything typed on this application?'))
+      document.querySelectorAll('.page input').forEach(function (i) { if (i.type === 'checkbox') i.checked = false; else i.value = ''; });
+  };
+  window.addEventListener('beforeunload', function (e) { if (anyFilled()) { e.preventDefault(); e.returnValue = ''; } });
+
+  // ?type=business|individual|both&n=3 opens the page already set up.
+  var q = new URLSearchParams(location.search);
+  if (['business', 'individual', 'both'].indexOf(q.get('type')) >= 0) state.mode = q.get('type');
+  var n = parseInt(q.get('n'), 10);
+  if (n >= 1 && n <= MAX) { if (state.mode === 'business') state.biz = n; else state.ind = n; }
+
+  render();
+})();
+</script>
+</body>
+</html>
