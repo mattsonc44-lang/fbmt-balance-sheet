@@ -5,7 +5,7 @@
 // empty bottom, and the signature page gets two more signature lines.
 //   node scripts/add-applicants-pdf.mjs <original.pdf> <out.pdf>
 import fs from 'fs';
-import { PDFDocument, PDFName, PDFDict, PDFRawStream, StandardFonts, decodePDFRawStream, rgb } from 'pdf-lib';
+import { PDFDocument, PDFName, PDFDict, StandardFonts, rgb } from 'pdf-lib';
 
 const [src, out] = process.argv.slice(2);
 const bytes = fs.readFileSync(src);
@@ -23,9 +23,15 @@ const text = (name, page, x, y, w, h = 11) => {
   const t = form.createTextField(name);
   t.addToPage(page, { x, y, width: w, height: h, borderWidth: 0, font: R });
 };
-const box = (name, page, x, y) => {
-  const c = form.createCheckBox(name);
-  c.addToPage(page, { x, y, width: 9, height: 9, borderWidth: 0.75, borderColor: black, backgroundColor: white });
+// Every box's outline is part of the page artwork, at the form's own line
+// weight; the checkbox field on top draws only its checkmark. (Fields that
+// drew their own border too doubled the outline and made it look heavy.)
+const BOX_LINE = 0.72;
+const square = (page, x, y, w = 9, h = 9) =>
+  page.drawRectangle({ x, y, width: w, height: h, borderColor: black, borderWidth: BOX_LINE });
+const box = (name, page, x, y, w = 9, h = 9, drawSquare = true) => {
+  if (drawSquare) square(page, x, y, w, h);
+  form.createCheckBox(name).addToPage(page, { x, y, width: w, height: h, borderWidth: 0 });
 };
 const line = (page, x1, x2, y, t = 0.6) => page.drawLine({ start: { x: x1, y }, end: { x: x2, y }, thickness: t, color: black });
 const copy = async (page, srcPage, bb, dx, dy) =>
@@ -88,8 +94,8 @@ const ph = (s) => `${s} applied for joint intent by phone`;
     p1.drawText(ph(who[i]), { x, y, size: 7.6, font: B, color: red });
     x += (i === a ? wa : wb) + 3;
     if (i < 2) {
-      // the paper form draws these two squares itself; the fields have no border
-      p1.drawRectangle({ x, y: y - 1, width: 9, height: 9, borderColor: black, borderWidth: 0.75 });
+      // these two squares were in the part of the header that is redrawn
+      square(p1, x, y - 1);
       moveField(phoneBox[i], () => ({ x, y: y - 1, width: 9, height: 9 }));
     }
     else box(ph(who[i]), p1, x, y - 1);
@@ -155,11 +161,10 @@ for (const n of ['Face to Face Interview', 'Phone Interview', 'Applicant Submitt
 for (const k of [1, 2]) {
   const d = 35 * k;
   await copy(p2, c2, { left: 0, bottom: 331, right: 612, top: 356 }, 0, -d);
-  // the form's signature and date lines are the fields' own borders
-  line(p2, 31, 378, 352.6 - d); line(p2, 398, 582, 352.6 - d);
   text(`Applicant Signature ${k + 2}`, p2, 31, 353.4 - d, 347, 13);
   text(`Date ${k + 2}`, p2, 398, 353.4 - d, 184, 13);
-  box(`Applicant ${k + 2} authorized credit pull by phone`, p2, 372, 335 - d);
+  // the copied row already has the square; match the form's own field on it
+  box(`Applicant ${k + 2} authorized credit pull by phone`, p2, 372.5, 335.3 - d, 8.6, 8.1, false);
 }
 
 // Some of the original widgets name a stale copy of their page as /P; point
@@ -184,24 +189,14 @@ for (const pg of doc.getPages()) {
     const w = Math.abs(x2 - x1), h = Math.abs(y2 - y1);
     const N = d.lookup(PDFName.of('AP'))?.lookup(PDFName.of('N'));
     if (!(N instanceof PDFDict)) continue;
-    const off = N.lookup(PDFName.of('Off'));
-    let base = '', res;
-    const bytes = off instanceof PDFRawStream ? decodePDFRawStream(off).decode()
-      : typeof off?.getUnencodedContents === 'function' ? off.getUnencodedContents() : null;
-    if (bytes) {
-      base = new TextDecoder('latin1').decode(bytes);
-      res = off.dict.get(PDFName.of('Resources'));
-    }
     const f = (v) => v.toFixed(2);
     const check = `q 0 g 0 G 0.7 w 1 J 1 j ${f(w * 0.22)} ${f(h * 0.52)} m ${f(w * 0.42)} ${f(h * 0.26)} l ${f(w * 0.80)} ${f(h * 0.80)} l S Q`;
     const dict = { Type: 'XObject', Subtype: 'Form', BBox: [0, 0, w, h] };
-    if (res) dict.Resources = res;
-    for (const key of N.keys()) {
-      if (key === PDFName.of('Off')) continue;
-      N.set(key, doc.context.register(doc.context.stream(`${base}\n${check}`, dict)));
-    }
-    // viewers that rebuild appearances would bring the font glyph back
-    d.lookup(PDFName.of('MK'))?.delete(PDFName.of('CA'));
+    for (const key of N.keys())
+      N.set(key, doc.context.register(doc.context.stream(key === PDFName.of('Off') ? ' ' : check, dict)));
+    // no field border or fill (the page draws the square), and no font glyph
+    // for viewers that rebuild appearances
+    d.delete(PDFName.of('MK'));
     d.lookup(PDFName.of('AP')).delete(PDFName.of('D')); // pressed look: old glyph
   }
 }
