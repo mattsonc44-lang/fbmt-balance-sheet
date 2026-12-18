@@ -5,7 +5,7 @@
 // empty bottom, and the signature page gets two more signature lines.
 //   node scripts/add-applicants-pdf.mjs <original.pdf> <out.pdf>
 import fs from 'fs';
-import { PDFDocument, PDFName, PDFDict, StandardFonts, rgb } from 'pdf-lib';
+import { PDFDocument, PDFName, PDFDict, PDFString, StandardFonts, rgb } from 'pdf-lib';
 
 const [src, out] = process.argv.slice(2);
 const bytes = fs.readFileSync(src);
@@ -190,13 +190,17 @@ for (const pg of doc.getPages()) {
     const N = d.lookup(PDFName.of('AP'))?.lookup(PDFName.of('N'));
     if (!(N instanceof PDFDict)) continue;
     const f = (v) => v.toFixed(2);
-    const check = `q 0 g 0 G 0.7 w 1 J 1 j ${f(w * 0.22)} ${f(h * 0.52)} m ${f(w * 0.42)} ${f(h * 0.26)} l ${f(w * 0.80)} ${f(h * 0.80)} l S Q`;
+    const check = `q 0 g 0 G 0.45 w 1 J 1 j ${f(w * 0.22)} ${f(h * 0.52)} m ${f(w * 0.42)} ${f(h * 0.26)} l ${f(w * 0.80)} ${f(h * 0.80)} l S Q`;
     const dict = { Type: 'XObject', Subtype: 'Form', BBox: [0, 0, w, h] };
     for (const key of N.keys())
       N.set(key, doc.context.register(doc.context.stream(key === PDFName.of('Off') ? ' ' : check, dict)));
     // no field border or fill (the page draws the square), and no font glyph
     // for viewers that rebuild appearances
-    d.delete(PDFName.of('MK'));
+    // Viewers that draw their own checkmark (ignoring the one above) take
+    // its style from here: ZapfDingbats "3" is the light check, where the
+    // form had "4", the heavy one. No /BC or /BG, so they add no border.
+    d.set(PDFName.of('MK'), doc.context.obj({ CA: PDFString.of('3') }));
+    d.set(PDFName.of('DA'), PDFString.of('/ZaDb 6 Tf 0 g'));
     d.lookup(PDFName.of('AP')).delete(PDFName.of('D')); // pressed look: old glyph
   }
 }
