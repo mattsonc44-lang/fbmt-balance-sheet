@@ -79,6 +79,8 @@
   .pair .cell .k { font-weight:700; }
   .pair .cell .row { margin:2px 0; }
   .pair .hdr { font-weight:700; margin-top:6px; }
+  .pair .il { min-width:1.1in; }
+  .ind-pair + .ind-pair { margin-top:10px; }
 
   /* yes/no */
   .yn { width:100%; border-collapse:collapse; font-weight:700; }
@@ -196,14 +198,9 @@
   <div id="indSec">
     <div class="bar" style="margin-bottom:2px">APPLICANT – INDIVIDUAL OR SOLE PROPRIETOR</div>
     <div class="b" style="margin-bottom:8px">Is your business a <label><input type="checkbox">Sole Prop.</label> <label><input type="checkbox">Business Individual(s)</label></div>
-    <div id="indNames"></div>
-    <div class="row"><span class="k">DBA Business Name, If applicable:</span><input type="text"></div>
-    <div class="row"><span class="k w-lbl">Mailing Address:</span><input type="text"></div>
-    <div class="row"><span class="k w-lbl">Physical Address:</span><input type="text"></div>
-    <div class="row"><span class="k w-lbl">City/State/Zip:</span><input type="text"></div>
-    <div id="indSsn"></div>
-    <div class="row"><span class="k w-lbl">Business Phone:</span><input type="text" style="flex:.8"><span class="k" style="margin-left:10px">Cell Phone:</span><input type="text" style="flex:.8"><span class="k" style="margin-left:10px">Fax Number:</span><input type="text" style="flex:.7"></div>
-    <div class="row"><span class="k w-lbl">Email Address:</span><input type="text"></div>
+    <div id="indPeople"></div>
+    <div class="row" style="margin-top:8px"><span class="k">DBA Business Name, If applicable:</span><input type="text"></div>
+    <div class="row"><span class="k w-lbl">Business Phone:</span><input type="text"><span class="k" style="margin-left:10px">Fax Number:</span><input type="text"></div>
   </div>
 
   <!-- ---------- INFORMATION ABOUT YOUR BUSINESS ---------- -->
@@ -312,20 +309,18 @@
   function offRow() { return el('<tr><td><input type="text"></td><td><input type="text"></td><td><input type="text"></td><td><input type="text"></td></tr>'); }
   for (var o = 0; o < 12; o++) $('offBody').appendChild(offRow());
 
-  // Individuals: Name/Birthdate pairs on top, SSN pairs below, as on the paper form.
+  // Individuals: each applicant gets their own name, birthdate, address, SSN,
+  // cell and email, two side by side. DBA, business phone and fax are shared.
   for (var p = 0; p < MAX; p += 2) {
-    $('indNames').appendChild(el(
+    $('indPeople').appendChild(el(
       '<div class="pair ind-pair" data-p="' + p + '">' +
         [p, p + 1].map(function (i) {
           var L = LABELS[i];
+          function r(k) { return '<div class="row"><span class="k il">' + k + '</span><input type="text"></div>'; }
           return '<div class="cell" data-i="' + i + '"><div class="hdr">' + L + '</div>' +
-            '<div class="row"><span class="k">Name:</span><input type="text"></div>' +
-            '<div class="row"><span class="k">' + L + (i === 0 ? ' Birthdate:' : ' Birthdate') + '</span><input type="text"></div></div>';
-        }).join('') + '</div>'));
-    $('indSsn').appendChild(el(
-      '<div class="pair ind-pair" data-p="' + p + '">' +
-        [p, p + 1].map(function (i) {
-          return '<div class="cell" data-i="' + i + '"><div class="row"><span class="k">' + POSS[i] + ' SSN#</span><input type="text"></div></div>';
+            r('Name:') + r(L + (i === 0 ? ' Birthdate:' : ' Birthdate')) +
+            r('Mailing Address:') + r('Physical Address:') + r('City/State/Zip:') +
+            r(POSS[i] + ' SSN#') + r('Cell Phone:') + r('Email Address:') + '</div>';
         }).join('') + '</div>'));
   }
 
