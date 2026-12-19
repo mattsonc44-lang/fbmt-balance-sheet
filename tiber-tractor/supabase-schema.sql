@@ -11,7 +11,8 @@
 --   * The public anon key alone can read or write nothing.
 -- ============================================================
 
-create extension if not exists pg_trgm;
+create schema if not exists extensions;
+create extension if not exists pg_trgm with schema extensions;
 
 
 -- ── customers ────────────────────────────────────────────────
@@ -34,9 +35,9 @@ create table if not exists public.customers (
 );
 
 create index if not exists customers_company_trgm
-  on public.customers using gin (lower(coalesce(company_name, '')) gin_trgm_ops);
+  on public.customers using gin (lower(coalesce(company_name, '')) extensions.gin_trgm_ops);
 create index if not exists customers_contact_trgm
-  on public.customers using gin (lower(coalesce(contact_name, '')) gin_trgm_ops);
+  on public.customers using gin (lower(coalesce(contact_name, '')) extensions.gin_trgm_ops);
 
 
 -- ── work_orders ──────────────────────────────────────────────
@@ -88,10 +89,11 @@ create table if not exists public.work_orders (
 
 create index if not exists work_orders_customer_idx on public.work_orders (customer_id);
 create index if not exists work_orders_received_idx on public.work_orders (received_date desc);
-create index if not exists work_orders_search_trgm on public.work_orders using gin (search_text gin_trgm_ops);
-create index if not exists work_orders_parts_trgm  on public.work_orders using gin (parts_text gin_trgm_ops);
-create index if not exists work_orders_work_trgm   on public.work_orders using gin (lower(coalesce(work_done, '')) gin_trgm_ops);
-create index if not exists work_orders_name_trgm   on public.work_orders using gin (name_text gin_trgm_ops);
+create index if not exists work_orders_created_by_idx on public.work_orders (created_by);
+create index if not exists work_orders_search_trgm on public.work_orders using gin (search_text extensions.gin_trgm_ops);
+create index if not exists work_orders_parts_trgm  on public.work_orders using gin (parts_text extensions.gin_trgm_ops);
+create index if not exists work_orders_work_trgm   on public.work_orders using gin (lower(coalesce(work_done, '')) extensions.gin_trgm_ops);
+create index if not exists work_orders_name_trgm   on public.work_orders using gin (name_text extensions.gin_trgm_ops);
 
 
 -- Recomputes totals and the search columns on every save, so they are
@@ -99,6 +101,7 @@ create index if not exists work_orders_name_trgm   on public.work_orders using g
 create or replace function public.work_orders_before_save()
 returns trigger
 language plpgsql
+set search_path = public
 as $$
 declare
   p_text text;
@@ -150,7 +153,7 @@ create trigger work_orders_before_save
 
 
 create or replace function public.touch_updated_at()
-returns trigger language plpgsql as $$
+returns trigger language plpgsql set search_path = public as $$
 begin new.updated_at := now(); return new; end; $$;
 
 drop trigger if exists customers_touch on public.customers;
@@ -161,7 +164,7 @@ create trigger customers_touch
 -- When a customer's name changes, refresh the search columns of their
 -- work orders (the work orders' own printed name is left as it was).
 create or replace function public.customers_after_rename()
-returns trigger language plpgsql as $$
+returns trigger language plpgsql set search_path = public as $$
 begin
   if new.company_name is distinct from old.company_name
      or new.contact_name is distinct from old.contact_name then
@@ -183,6 +186,7 @@ create or replace function public.merge_customers(keep_id uuid, remove_id uuid)
 returns void
 language plpgsql
 security invoker
+set search_path = public
 as $$
 begin
   if keep_id = remove_id then
