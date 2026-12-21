@@ -4,6 +4,18 @@ import { INSP_CONDITIONS, INSP_WATER_COND, inspUid, ISH, ITH, IGOLD, iCS, iFmt$,
 import { splitPdfForUpload, bytesToBase64 } from "./pdfSplit.js";
 import { DEFAULT_EXPENSE_LIST, loadExpenseListLocal, loadExpenseList } from "./expenseList.js";
 
+// Crop insurance on the budget: guaranteed value =
+//   acres × APH yield × coverage % × guaranteed price × share %.
+// Most policies are 70% coverage, so a blank coverage box counts as 70
+// (rows saved before the box existed included).
+const INS_DEFAULT_COVERAGE = 70;
+const insCoverageOf = (r) => {
+  const v = r && r.insCoverage;
+  return (v === undefined || v === null || String(v).trim() === '') ? INS_DEFAULT_COVERAGE : numVal(v);
+};
+const cropInsuranceValue = (r) =>
+  numVal(r.acres) * numVal(r.insYield) * (insCoverageOf(r) / 100) * numVal(r.insPrice) * (numVal(r.share || '100') / 100);
+
 const FBMT_CSS_B64 = [
   "KiwqOjpiZWZvcmUsKjo6YWZ0ZXJ7Ym94LXNpemluZzpib3JkZXItYm94O21hcmdpbjowO3BhZGRpbmc6",
   "MDt9CmJvZHl7Zm9udC1mYW1pbHk6J1NvdXJjZSBTYW5zIDMnLHNhbnMtc2VyaWY7fQouYXBwe2ZvbnQt",
@@ -1460,7 +1472,7 @@ function emptyData() {
     taxesDue:"", otherCurrentLiab:[{description:"",amount:""}],
     reMortgages:[{lienHolder:"",terms:"",principal:"",rate:"",maturityDate:""}],
     otherLiabilities:[{description:"",balance:""}],
-    budgetCrops:[{acres:"",crop:"",yieldPerAcre:"",unit:"bu",price:"",share:"100",contracted:false,insYield:"",insPrice:""}],
+    budgetCrops:[{acres:"",crop:"",yieldPerAcre:"",unit:"bu",price:"",share:"100",contracted:false,insYield:"",insCoverage:"70",insPrice:""}],
     budgetInsuranceEnabled:false,
     budgetLivestock:[{head:"",type:"",lbs:"",price:""}],
     budgetMisc:[{description:"Government Payments (FSA/ARC/PLC)",amount:""}],
@@ -2112,7 +2124,7 @@ function BudgetView({
     if (!rowEl) return;
     const key = (rowEl.getAttribute('data-rowkey') || '').replace(/-\d+$/, '');
     const defaults = {
-      budgetCrops:{acres:"",crop:"",yieldPerAcre:"",unit:"bu",price:"",share:"100",contracted:false,insYield:"",insPrice:""},
+      budgetCrops:{acres:"",crop:"",yieldPerAcre:"",unit:"bu",price:"",share:"100",contracted:false,insYield:"",insCoverage:"70",insPrice:""},
       budgetLivestock:{head:"",type:"",lbs:"",price:"",share:"100"},
       budgetMisc:{description:"",amount:""},
       budgetExpenses:{description:"",amount:"",prepaid:false},
@@ -2149,7 +2161,8 @@ function BudgetView({
             <span className="bg-col-label" style={{width:78,flexShrink:0,textAlign:"center"}}>Contract</span>
             <span className="bg-col-label" style={{width:100,flexShrink:0}}>Your Value</span>
             {data.budgetInsuranceEnabled && <>
-              <span className="bg-col-label" style={{width:78,flexShrink:0,color:"#15803d"}}>Guar.Yield</span>
+              <span className="bg-col-label" style={{width:78,flexShrink:0,color:"#15803d"}} title="Actual production history (APH) yield per acre">APH Yield</span>
+              <span className="bg-col-label" style={{width:62,flexShrink:0,color:"#15803d"}} title="Coverage level purchased — most policies are 70%">Cov %</span>
               <span className="bg-col-label" style={{width:78,flexShrink:0,color:"#15803d"}}>Guar.Price</span>
               <span className="bg-col-label" style={{width:100,flexShrink:0,color:"#15803d"}}>Ins.Total $</span>
             </>}
@@ -2161,7 +2174,7 @@ function BudgetView({
             const defaultPrice = (!r.contracted && !r.customPrice) ? lookupPrice(r.crop) : null;
             const effectivePrice = (r.contracted || r.customPrice) ? r.price : (defaultPrice || r.price);
             const rv = numVal(r.acres) * numVal(r.yieldPerAcre) * numVal(effectivePrice) * (share / 100);
-            const insTotal = numVal(r.acres) * numVal(r.insYield) * numVal(r.insPrice) * (share / 100);
+            const insTotal = cropInsuranceValue(r);
             return (
               <div key={i} className="bg-row" data-rowkey={`budgetCrops-${i}`}>
                 <span className="row-num">{i+1}</span>
@@ -2247,6 +2260,14 @@ function BudgetView({
                         onChange={e => setArr("budgetCrops",i,"insYield",e.target.value.replace(/[^0-9.]/g,""))} />
                     </div>
                   </div>
+                  <div className="input-group" style={{width:62,flexShrink:0}}>
+                    <div className="input-wrap" title="Coverage level purchased. Blank counts as 70%.">
+                      <input type="text" value={r.insCoverage ?? String(INS_DEFAULT_COVERAGE)} placeholder={String(INS_DEFAULT_COVERAGE)}
+                        style={{background:"#f0fdf4"}}
+                        onChange={e => setArr("budgetCrops",i,"insCoverage",e.target.value.replace(/[^0-9.]/g,"").slice(0,5))} />
+                      <span className="prefix" style={{borderLeft:"1.5px solid #ddd",borderRight:"none",fontSize:".72rem"}}>%</span>
+                    </div>
+                  </div>
                   <div className="input-group" style={{width:78,flexShrink:0}}>
                     <div className="input-wrap">
                       <span className="prefix">$</span>
@@ -2262,7 +2283,7 @@ function BudgetView({
             );
           })}
           <button className="add-btn"
-            onClick={() => addRow("budgetCrops",{acres:"",crop:"",yieldPerAcre:"",unit:"bu",price:"",share:"100",contracted:false,insYield:"",insPrice:""})}>
+            onClick={() => addRow("budgetCrops",{acres:"",crop:"",yieldPerAcre:"",unit:"bu",price:"",share:"100",contracted:false,insYield:"",insCoverage:"70",insPrice:""})}>
             + Add Crop
           </button>
           <div className="budget-subtotal">
@@ -10838,9 +10859,9 @@ If no budget page exists, return {"budgetCrops":[],"budgetLivestock":[],"budgetM
     const effectivePrice = (cp ? cp.price : null) || r.price;
     return s+n(r.acres)*n(r.yieldPerAcre)*n(effectivePrice)*(n(r.share||"100")/100);
   },0);
-  // Total guaranteed insurance value across all crop rows (acres × guar.yield × guar.price × share%)
+  // Total guaranteed insurance value across all crop rows (acres × APH yield × coverage % × guar.price × share%)
   const budgetInsuranceTotal = data.budgetInsuranceEnabled ? data.budgetCrops.reduce((s,r)=>{
-    return s + n(r.acres)*n(r.insYield)*n(r.insPrice)*(n(r.share||"100")/100);
+    return s + cropInsuranceValue(r);
   },0) : 0;
   const budgetLivestockTotal = data.budgetLivestock.reduce((s,r)=>{
     const needle = (r.type||'').toLowerCase().trim();
@@ -12605,7 +12626,7 @@ Rules:
         const cp=(!r.contracted&&!r.customPrice)?commodityPrices.find(p=>p.name&&r.crop&&p.name.toLowerCase()===r.crop.toLowerCase()):null;
         return s+n2(r.acres)*n2(r.yieldPerAcre)*(n2(cp?cp.price:null)||n2(r.price))*(n2(r.share||'100')/100);
       },0);
-      const bInsTotal = insEnabled ? (d.budgetCrops||[]).reduce((s,r)=>s+n2(r.acres)*n2(r.insYield)*n2(r.insPrice)*(n2(r.share||'100')/100),0) : 0;
+      const bInsTotal = insEnabled ? (d.budgetCrops||[]).reduce((s,r)=>s+cropInsuranceValue(r),0) : 0;
       const bLS=(d.budgetLivestock||[]).reduce((s,r)=>{
         const ep=numVal(lookupPrice(r.type)||r.price);
         return s+n2(r.head)*n2(r.lbs)*ep;
@@ -12624,12 +12645,12 @@ Rules:
         const cp=!r.contracted?commodityPrices.find(p=>p.name&&r.crop&&p.name.toLowerCase()===r.crop.toLowerCase()):null;
         const ep=n2(cp?cp.price:null)||n2(r.price);
         const rv=n2(r.acres)*n2(r.yieldPerAcre)*ep*(n2(r.share||'100')/100);
-        const it=insEnabled?n2(r.acres)*n2(r.insYield)*n2(r.insPrice)*(n2(r.share||'100')/100):0;
+        const it=insEnabled?cropInsuranceValue(r):0;
         return `<tr><td>${r.crop}</td><td class="r">${r.acres}</td><td class="r">${r.yieldPerAcre} ${r.unit||'bu'}</td><td class="r">$${ep.toFixed(2)}</td><td class="r">${r.share||100}%</td><td class="r">$${Math.round(rv).toLocaleString()}</td>`
-          +(insEnabled?`<td class="r" style="color:#555">${r.insYield||''}</td><td class="r" style="color:#555">$${r.insPrice||'—'}</td><td class="r" style="color:#15803d;font-weight:700">$${Math.round(it).toLocaleString()}</td>`:'')
+          +(insEnabled?`<td class="r" style="color:#555">${r.insYield ? r.insYield + ' @ ' + insCoverageOf(r) + '%' : ''}</td><td class="r" style="color:#555">$${r.insPrice||'—'}</td><td class="r" style="color:#15803d;font-weight:700">$${Math.round(it).toLocaleString()}</td>`:'')
           +'</tr>';
       }).join('');
-      const insColsHdr = insEnabled?'<th class="r" style="color:#15803d">Guar.Yield</th><th class="r" style="color:#15803d">Guar.Price</th><th class="r" style="color:#15803d">Ins.Total</th>':'';
+      const insColsHdr = insEnabled?'<th class="r" style="color:#15803d">APH Yield @ Cov</th><th class="r" style="color:#15803d">Guar.Price</th><th class="r" style="color:#15803d">Ins.Total</th>':'';
       return `<div style="page-break-before:always;padding:.45in .4in;font-family:Arial,sans-serif;font-size:8pt">
         <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:12pt;border-bottom:2pt solid #6B0E1E;padding-bottom:8pt">
           <div>
@@ -13372,9 +13393,9 @@ ${extraPages}
         const cp = (!r.contracted && !r.customPrice) ? commodityPrices.find(p=>p.name&&r.crop&&p.name.toLowerCase()===r.crop.toLowerCase()) : null;
         const ep = (r.contracted || r.customPrice) ? nn(r.price) : (cp ? nn(cp.price) : nn(r.price));
         const rv = nn(r.acres)*nn(r.yieldPerAcre)*ep*(nn(r.share||'100')/100);
-        const it = ins ? nn(r.acres)*nn(r.insYield)*nn(r.insPrice)*(nn(r.share||'100')/100) : 0;
+        const it = ins ? cropInsuranceValue(r) : 0;
         return "<tr><td>"+(r.crop||'')+"</td><td class='r'>"+(r.acres||'')+"</td><td class='r'>"+(r.yieldPerAcre||'')+" "+(r.unit||'')+"</td><td class='r'>$"+ep.toFixed(2)+(r.contracted?" <em style='color:#6B0E1E'>C</em>":'')+"</td><td class='r'>"+(r.share||'100')+"%</td><td class='r'>$"+Math.round(rv).toLocaleString()+"</td>"
-          +(ins?"<td class='r' style='color:#555'>"+(r.insYield||'')+"</td><td class='r' style='color:#555'>$"+(r.insPrice||'—')+"</td><td class='r' style='color:#15803d;font-weight:700'>$"+Math.round(it).toLocaleString()+"</td>":'')
+          +(ins?"<td class='r' style='color:#555'>"+(r.insYield ? r.insYield+" @ "+insCoverageOf(r)+"%" : '')+"</td><td class='r' style='color:#555'>$"+(r.insPrice||'—')+"</td><td class='r' style='color:#15803d;font-weight:700'>$"+Math.round(it).toLocaleString()+"</td>":'')
           +"</tr>";
       }).join('');
       const lsRows2 = (d.budgetLivestock||[]).filter(r=>r.type||r.head).map(r => {
@@ -13412,7 +13433,7 @@ ${extraPages}
         const ep = (r.contracted || r.customPrice) ? nn(r.price) : (cp ? nn(cp.price) : nn(r.price));
         return s + nn(r.acres)*nn(r.yieldPerAcre)*ep*(nn(r.share||'100')/100);
       }, 0);
-      const bInsTot = ins ? (d.budgetCrops||[]).reduce((s,r)=>s+nn(r.acres)*nn(r.insYield)*nn(r.insPrice)*(nn(r.share||'100')/100),0) : 0;
+      const bInsTot = ins ? (d.budgetCrops||[]).reduce((s,r)=>s+cropInsuranceValue(r),0) : 0;
       const bLS    = (d.budgetLivestock||[]).reduce((s,r)=>{
         const ep = nn((typeof lookupPrice === 'function' ? lookupPrice(r.type) : null) || r.price);
         return s + nn(r.head)*nn(r.lbs)*ep;
@@ -13435,7 +13456,7 @@ ${extraPages}
       const personalDebtRowsHtml = corpPersonalDebtRows.map(r =>
         "<tr><td>"+(r.creditor||'')+" <em style='color:#7a4f00'>("+(r.owner||'')+")</em></td><td class='r' style='color:#7a4f00'>$"+Math.round(nn(r.annualPmt)).toLocaleString()+"</td></tr>"
       ).join('');
-      const insCols2 = ins ? "<th class='r' style='color:#15803d'>Guar.Yield</th><th class='r' style='color:#15803d'>Guar.Price</th><th class='r' style='color:#15803d'>Ins.Total</th>" : "";
+      const insCols2 = ins ? "<th class='r' style='color:#15803d'>APH Yield @ Cov</th><th class='r' style='color:#15803d'>Guar.Price</th><th class='r' style='color:#15803d'>Ins.Total</th>" : "";
       return "<!DOCTYPE html><html><head><title>Budget - "+(d.clientName||'')+"</title><style>"
         +"body{font-family:Arial,sans-serif;font-size:8pt;margin:.45in .4in;color:#000;}"
         +"h1{font-size:13pt;font-weight:700;text-decoration:underline;text-align:center;margin-bottom:2pt;}"
@@ -13513,7 +13534,7 @@ ${extraPages}
       const cp = (!r.contracted && !r.customPrice) ? commodityPrices.find(p=>p.name&&r.crop&&p.name.toLowerCase()===r.crop.toLowerCase()) : null;
       const effectivePrice = (r.contracted || r.customPrice) ? numVal(r.price) : (cp ? numVal(cp.price) : numVal(r.price));
       const rv = numVal(r.acres)*numVal(r.yieldPerAcre)*effectivePrice*(numVal(r.share||"100")/100);
-      const insTotal = insEnabled ? numVal(r.acres)*numVal(r.insYield)*numVal(r.insPrice)*(numVal(r.share||"100")/100) : 0;
+      const insTotal = insEnabled ? cropInsuranceValue(r) : 0;
       return "<tr>"
         +"<td>"+r.crop+"</td>"
         +"<td class='r'>"+r.acres+"</td>"
@@ -13521,7 +13542,7 @@ ${extraPages}
         +"<td class='r'>$"+effectivePrice.toFixed(2)+(r.contracted?" <em style='color:#6B0E1E'>C</em>":"")+"</td>"
         +"<td class='r'>"+r.share+"%</td>"
         +"<td class='r'>$"+Math.round(rv).toLocaleString()+"</td>"
-        +(insEnabled?"<td class='r' style='color:#555'>"+r.insYield+"</td><td class='r' style='color:#555'>$"+(r.insPrice||"—")+"</td><td class='r' style='color:#15803d;font-weight:700'>$"+Math.round(insTotal).toLocaleString()+"</td>":"")
+        +(insEnabled?"<td class='r' style='color:#555'>"+(r.insYield ? r.insYield+" @ "+insCoverageOf(r)+"%" : "")+"</td><td class='r' style='color:#555'>$"+(r.insPrice||"—")+"</td><td class='r' style='color:#15803d;font-weight:700'>$"+Math.round(insTotal).toLocaleString()+"</td>":"")
         +"</tr>";
     }).join("");
     const lsRows = data.budgetLivestock.filter(r=>r.type||r.head).map(r=>{
@@ -13548,7 +13569,7 @@ ${extraPages}
     const personalDebtRows = corpPersonalDebt.filter(r=>r.annualPmt&&numVal(r.annualPmt)>0).map(r=>
       "<tr><td>"+r.creditor+" <em style='color:#7a4f00'>("+r.owner+")</em></td><td class='r' style='color:#7a4f00'>$"+Math.round(numVal(r.annualPmt)).toLocaleString()+"</td></tr>"
     ).join("");
-    const insCols = insEnabled ? "<th class='r' style='color:#15803d'>Guar.Yield</th><th class='r' style='color:#15803d'>Guar.Price</th><th class='r' style='color:#15803d'>Ins.Total</th>" : "";
+    const insCols = insEnabled ? "<th class='r' style='color:#15803d'>APH Yield @ Cov</th><th class='r' style='color:#15803d'>Guar.Price</th><th class='r' style='color:#15803d'>Ins.Total</th>" : "";
     const html = "<!DOCTYPE html><html><head><title>Budget - "+data.clientName+"</title><style>"
       +"body{font-family:Arial,sans-serif;font-size:8pt;margin:.45in .4in;color:#000;}"
       +"h1{font-size:13pt;font-weight:700;text-decoration:underline;text-align:center;margin-bottom:2pt;}"
@@ -19273,7 +19294,7 @@ ${anyDepr ? '<div class="foot">Net = stated Value × (1 − lender Depreciation 
                         const defaults = {
                           accountsDue:{creditor:"",amount:""},
                           breedingStock:{number:"",kind:"",valuePerHd:"",value:"",share:"100"},
-                          budgetCrops:{acres:"",crop:"",yieldPerAcre:"",unit:"bu",price:"",share:"100",contracted:false,insYield:"",insPrice:""},
+                          budgetCrops:{acres:"",crop:"",yieldPerAcre:"",unit:"bu",price:"",share:"100",contracted:false,insYield:"",insCoverage:"70",insPrice:""},
                           budgetExpenses:{description:"",amount:"",prepaid:false},
                           budgetLivestock:{head:"",type:"",lbs:"",price:"",share:"100"},
                           budgetMisc:{description:"",amount:""},
