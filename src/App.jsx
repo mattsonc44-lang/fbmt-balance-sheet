@@ -12694,7 +12694,7 @@ Rules:
 
   const makeBSHTML = (d, withCover=false, extraPages='', linkedNW={}, priceCheck={}) => {
     const m = numVal;
-    const pFmt = v => v && m(v) ? "$"+Number(m(v)).toLocaleString("en-US",{maximumFractionDigits:0}) : "";
+    const pFmt = v => v && m(v) ? (m(v)<0?"-$":"$")+Math.abs(Number(m(v))).toLocaleString("en-US",{maximumFractionDigits:0}) : "";
     const blank = (arr, min) => { const r=[...arr]; while(r.length<min) r.push({}); return r; };
 
     const n = numVal;
@@ -12708,6 +12708,13 @@ Rules:
     const vehiclesVal = _bt.vehicles;
     const machVal = _bt.machinery;
     const { totalCurrentAssets, totalAssets, totalCurrentLiab, totalLiabilities, netWorth, workingCapital } = _bt;
+    // Small grey note after a line's name (dates, security, mileage...).
+    const note = (...bits) => { const t = bits.filter(Boolean).join(", "); return t ? ` <span style="font-size:7pt;color:#555">(${t})</span>` : ""; };
+    const has = v => !!(v && String(v).trim());
+    const cashLines = [
+      ...(n(d.cashGlacier) ? [{institution:"Glacier Bank / First Bank of Montana", amount:d.cashGlacier}] : []),
+      ...(d.cashOther||[]).filter(r=>has(r.institution)||n(r.amount)),
+    ];
 
         const html = `<!DOCTYPE html><html><head><title>Balance Sheet - ${d.clientName}</title>
 <style>
@@ -12796,24 +12803,25 @@ ${withCover ? `
 <div class="body">
 <div class="col">
 <div class="col-head"><span>ASSETS</span><span>AMOUNT</span></div>
-<div class="row"><span>Cash on Hand and in Bank:</span><span>${pFmt(cashTotal)||"$0"}</span></div>
+<div class="row"><span>Cash on Hand and in Bank:</span><span>${pFmt(_bt.cash)||"$0"}</span></div>
+${cashLines.length>1?cashLines.map(r=>`<div class="row" style="padding-left:12pt;font-size:8.5pt"><span>${r.institution||"Other institution"}</span><span>${pFmt(r.amount)}</span></div>`).join(""):""}
 <div class="sec">Current Receivables:</div>
 ${blank(d.receivables.filter(r=>r.description||r.amount),2).map(r=>`<div class="row"><span>${r.description||""}</span><span>${pFmt(r.amount)}</span></div>`).join("")}
 ${(Array.isArray(d.federalPayments)?d.federalPayments:[{program:"Federal Payments",amount:d.federalPayments}]).filter(r=>r.amount&&numVal(r.amount)>0).map(r=>`<div class="row"><span>${r.program||"Federal Payments"}</span><span>${pFmt(r.amount)}</span></div>`).join("")}
 <div class="sec">Farm Products:</div>
 <div class="trow th"><span class="c1">Qty/Unit</span><span class="c2">Kind</span><span class="c3">Price/Unit</span><span class="c5">Total Value</span></div>
-${blank(d.farmProducts.filter(r=>r.kind),3).map(r=>{const sh=numVal(r.share||"100");const val=numVal(r.quantity)*numVal(r.pricePerUnit)*(sh/100);const tags=[];if(sh<100)tags.push(sh+"% share");if(r.contracted)tags.push("contracted");return`<div class="trow"><span class="c1">${r.quantity?r.quantity+" "+r.unit:""}</span><span class="c2">${r.kind||""}${tags.length?" ("+tags.join(", ")+")":""}</span><span class="c3">${r.pricePerUnit?"$"+r.pricePerUnit+"/"+r.unit:""}</span><span class="c5">${pFmt(val)}</span></div>`;}).join("")}
+${blank(d.farmProducts.filter(r=>r.kind||n(r.quantity)||n(r.pricePerUnit)),3).map(r=>{const sh=numVal(r.share||"100");const val=numVal(r.quantity)*numVal(r.pricePerUnit)*(sh/100);const tags=[];if(sh<100)tags.push(sh+"% share");if(r.contracted)tags.push("contracted");return`<div class="trow"><span class="c1">${r.quantity?r.quantity+" "+r.unit:""}</span><span class="c2">${r.kind||""}${tags.length?" ("+tags.join(", ")+")":""}</span><span class="c3">${r.pricePerUnit?"$"+r.pricePerUnit+"/"+r.unit:""}</span><span class="c5">${pFmt(val)}</span></div>`;}).join("")}
 <div class="sec">Growing Crops:</div>
-${blank(d.cropInvestment.filter(r=>r.cropType),2).map(r=>`<div class="trow"><span class="c1">${r.cropType||""}</span><span class="c2">${r.acres?" acres: "+r.acres:""}</span><span class="c5">${pFmt(numVal(r.acres)*numVal(r.valuePerAcre))}</span></div>`).join("")}
+${blank(d.cropInvestment.filter(r=>r.cropType||n(r.acres)||n(r.valuePerAcre)),2).map(r=>`<div class="trow"><span class="c1">${r.cropType||""}</span><span class="c2">${r.acres?" acres: "+r.acres:""}</span><span class="c5">${pFmt(numVal(r.acres)*numVal(r.valuePerAcre))}</span></div>`).join("")}
 ${(d.livestockMarket||[]).filter(r=>r.kind||_mktLs(r)>0).length>0?`<div class="sec">Market Livestock:</div>${(d.livestockMarket||[]).filter(r=>r.kind||_mktLs(r)>0).map(r=>{const sh=numVal(r.share||"100");const basis=r.priceBasis||(numVal(r.weightPerHd)>0?"cwt":"head");const bits=[];if(numVal(r.weightPerHd)>0&&basis!=="head")bits.push(numVal(r.weightPerHd)+" lb");if(numVal(r.pricePerUnit)>0)bits.push("$"+r.pricePerUnit+"/"+(basis==="head"?"hd":basis));if(sh<100)bits.push(sh+"% share");const tag=bits.length?" ("+bits.join(", ")+")":"";return`<div class="trow"><span class="c1">${r.number||""}</span><span class="c2">${r.kind||""}${tag}</span><span class="c5">${pFmt(_mktLs(r))}</span></div>`;}).join("")}`:""}
 ${(d.supplies||[]).filter(r=>r.description||r.value).length>0?`<div class="sec">Supplies & Prepaid:</div>${(d.supplies||[]).filter(r=>r.description||r.value).map(r=>`<div class="row"><span>${r.description||""}</span><span>${pFmt(r.value)}</span></div>`).join("")}`:""}
 ${(d.otherCurrent||[]).filter(r=>r.description||r.amount).length>0?`<div class="sec">Other Current Assets:</div>${(d.otherCurrent||[]).filter(r=>r.description||r.amount).map(r=>`<div class="row"><span>${r.description||""}</span><span>${pFmt(r.amount)}</span></div>`).join("")}`:""}
 <div class="subtot"><span>TOTAL CURRENT ASSETS:</span><span>${pFmt(totalCurrentAssets)||"$0"}</span></div>
 <div class="sec">Breeding Stock:</div>
-${blank(d.breedingStock.filter(r=>r.kind),3).map(r=>{const sh=numVal(r.share||"100");const bits=[];if(numVal(r.valuePerHd)>0)bits.push("$"+r.valuePerHd+"/hd");if(sh<100)bits.push(sh+"% share");const tag=bits.length?" ("+bits.join(", ")+")":"";return`<div class="trow"><span class="c1">${r.number||""}</span><span class="c2">${r.kind||""}${tag}</span><span class="c5">${pFmt(_brLs(r))}</span></div>`;}).join("")}
+${blank(d.breedingStock.filter(r=>r.kind||n(r.number)||_brLs(r)>0),3).map(r=>{const sh=numVal(r.share||"100");const bits=[];if(numVal(r.valuePerHd)>0)bits.push("$"+r.valuePerHd+"/hd");if(sh<100)bits.push(sh+"% share");const tag=bits.length?" ("+bits.join(", ")+")":"";return`<div class="trow"><span class="c1">${r.number||""}</span><span class="c2">${r.kind||""}${tag}</span><span class="c5">${pFmt(_brLs(r))}</span></div>`;}).join("")}
 <div class="sec">Real Estate:</div>
 <div class="trow th"><span class="c1">Acres</span><span class="c2">Type</span><span class="c3">$/Acre</span><span class="c5">Total Value</span></div>
-${blank(d.realEstate.filter(r=>r.reType||r.acres),3).map(r=>{const basis=r.valueBasis||"acre";const unit=basis==="acre"?"/ac":basis==="lot"?"/lot":"";return`<div class="trow"><span class="c1">${r.acres?r.acres+" ac":""}</span><span class="c2">${r.reType||""}</span><span class="c3">${r.valuePerAcre?"$"+r.valuePerAcre+unit:""}</span><span class="c5">${pFmt(_reVal(r))}</span></div>`;}).join("")}
+${blank(d.realEstate.filter(r=>r.reType||r.acres||has(r.description)||n(r.valuePerAcre)),3).map(r=>{const basis=r.valueBasis||"acre";const unit=basis==="acre"?"/ac":basis==="lot"?"/lot":"";return`<div class="trow"><span class="c1">${r.acres?r.acres+" ac":""}</span><span class="c2">${[r.reType,(has(r.description)&&r.description!==r.reType)?r.description:""].filter(Boolean).join(" — ")}</span><span class="c3">${r.valuePerAcre?"$"+r.valuePerAcre+unit:""}</span><span class="c5">${pFmt(_reVal(r))}</span></div>`;}).join("")}
 ${(d.reContracts||[]).filter(r=>r.description||numVal(r.amount)).length>0?`<div class="sec">Contracts for Deed Receivable:</div>${(d.reContracts||[]).filter(r=>r.description||numVal(r.amount)).map(r=>`<div class="row"><span>${r.description||""}</span><span>${pFmt(r.amount)}</span></div>`).join("")}`:""}
 <div class="row"><span>Titled Vehicles: (see schedule pg. 2)</span><span>${pFmt(vehiclesVal)}</span></div>
 <div class="row"><span>Machinery and Equipment: (see schedule pg. 2)</span><span>${pFmt(machVal)}</span></div>
@@ -12831,14 +12839,14 @@ ${linkedEntityVal>0?`<div class="sec">Investment in Related Entities:</div>${Obj
 <div class="col-head"><span>LIABILITIES</span><span>PMT / BALANCE</span></div>
 <div class="sec">Operating Notes:</div>
 <div class="trow th"><span class="c1">Creditor</span><span class="c3">Due</span><span class="c4">Pmt</span><span class="c5">Balance</span></div>
-${blank(d.operatingNotes.filter(r=>r.creditor),4).map(r=>`<div class="trow"><span class="c1">${r.creditor||""}</span><span class="c3">${r.dueDate||""}</span><span class="c4">${pFmt(r.pmt)}</span><span class="c5">${pFmt(r.balance)}</span></div>`).join("")}
+${blank(d.operatingNotes.filter(r=>r.creditor||n(r.balance)||n(r.pmt)),4).map(r=>`<div class="trow"><span class="c1">${r.creditor||""}${note(r.security)}</span><span class="c3">${r.dueDate||""}</span><span class="c4">${pFmt(r.pmt)}</span><span class="c5">${pFmt(r.balance)}</span></div>`).join("")}
 <div class="sec">Accounts Due:</div>
-${blank(d.accountsDue.filter(r=>r.creditor),2).map(r=>`<div class="row"><span>${r.creditor||""}</span><span>${pFmt(r.amount)}</span></div>`).join("")}
+${blank(d.accountsDue.filter(r=>r.creditor||n(r.amount)),2).map(r=>`<div class="row"><span>${r.creditor||""}</span><span>${pFmt(r.amount)}</span></div>`).join("")}
 <div class="sec">Intermediate Term Debt:</div>
-<div class="trow th"><span class="c1">Creditor</span><span class="c2">Security</span><span class="c4">Ann.Pmt</span><span class="c5">Principal</span></div>
-${blank(d.intermediatDebt.filter(r=>r.creditor),4).map(r=>`<div class="trow"><span class="c1">${r.creditor||""}</span><span class="c2">${r.security||""}</span><span class="c3">${r.rate?r.rate+"%":""}</span><span class="c4">${pFmt(r.annualPmt)}</span><span class="c5">${pFmt(r.principal)}</span></div>`).join("")}
+<div class="trow th"><span class="c1">Creditor</span><span class="c2">Security</span><span class="c3">Rate</span><span class="c4">Ann.Pmt</span><span class="c5">Principal</span></div>
+${blank(d.intermediatDebt.filter(r=>r.creditor||n(r.principal)||n(r.annualPmt)),4).map(r=>`<div class="trow"><span class="c1">${r.creditor||""}${note(has(r.dueDate)&&"due "+r.dueDate, has(r.maturityDate)&&"matures "+r.maturityDate)}</span><span class="c2">${r.security||""}</span><span class="c3">${r.rate?r.rate+"%":""}</span><span class="c4">${pFmt(r.annualPmt)}</span><span class="c5">${pFmt(r.principal)}</span></div>`).join("")}
 <div class="sec">Current RE Mortgage Portion:</div>
-${blank(d.reCurrent.filter(r=>r.creditor),2).map(r=>`<div class="row"><span>${r.creditor||""}</span><span>${pFmt(r.annualPmt)}</span></div>`).join("")}
+${blank(d.reCurrent.filter(r=>r.creditor||n(r.annualPmt)),2).map(r=>`<div class="row"><span>${r.creditor||""}</span><span>${pFmt(r.annualPmt)}</span></div>`).join("")}
 ${(d.reDebt||[]).filter(r=>r.lienHolder||r.annualPmt||r.principal).map(r=>`<div class="row"><span>${r.lienHolder||""}</span><span>${pFmt(r.annualPmt)}</span></div>`).join("")}
 <div class="row"><span>Income Taxes Due:</span><span>${pFmt(d.taxesDue)}</span></div>
 ${(d.otherCurrentLiab||[]).filter(r=>r.description||n(r.amount)>0).length > 0 ? `
@@ -12847,8 +12855,9 @@ ${(d.otherCurrentLiab||[]).filter(r=>r.description||n(r.amount)>0).length > 0 ? 
 ` : ""}
 <div class="subtot"><span>TOTAL CURRENT LIABILITIES:</span><span>${pFmt(totalCurrentLiab)||"$0"}</span></div>
 <div class="sec">RE Mortgages (long-term):</div>
-${blank(d.reMortgages.filter(r=>r.lienHolder),3).map(r=>`<div class="trow"><span class="c1">${r.lienHolder||""}</span><span class="c2">${r.terms||""}</span><span class="c3">${r.rate?r.rate+"%":""}</span><span class="c5">${pFmt(r.principal)}</span></div>`).join("")}
-${(d.reDebt||[]).filter(r=>r.lienHolder||r.principal).map(r=>{const prinCur=Math.max(0,n(r.annualPmt)-n(r.accruedInterest));const lt=Math.max(0,n(r.principal)-prinCur);return `<div class="trow"><span class="c1">${r.lienHolder||""}</span><span class="c2">${r.terms||""}</span><span class="c3">${r.rate?r.rate+"%":""}</span><span class="c5">${pFmt(lt)}</span></div>`;}).join("")}
+${blank(d.reMortgages.filter(r=>r.lienHolder||n(r.principal)),3).map(r=>`<div class="trow"><span class="c1">${r.lienHolder||""}${note(has(r.maturityDate)&&"matures "+r.maturityDate)}</span><span class="c2">${r.terms||""}</span><span class="c3">${r.rate?r.rate+"%":""}</span><span class="c5">${pFmt(r.principal)}</span></div>`).join("")}
+${(d.reDebt||[]).filter(r=>r.lienHolder||r.principal).map(r=>{const prinCur=Math.max(0,n(r.annualPmt)-n(r.accruedInterest));const lt=Math.max(0,n(r.principal)-prinCur);return `<div class="trow"><span class="c1">${r.lienHolder||""}${note(has(r.dueDate)&&"due "+r.dueDate, has(r.maturityDate)&&"matures "+r.maturityDate)}</span><span class="c2">${r.terms||""}</span><span class="c3">${r.rate?r.rate+"%":""}</span><span class="c5">${pFmt(lt)}</span></div>`;}).join("")}
+${(d.otherLiabilities||[]).filter(r=>has(r.description)||n(r.balance)).length>0?`<div class="sec">Other Liabilities:</div>${(d.otherLiabilities||[]).filter(r=>has(r.description)||n(r.balance)).map(r=>`<div class="row"><span>${r.description||""}</span><span>${pFmt(r.balance)}</span></div>`).join("")}`:""}
 <div class="tot"><span>TOTAL LIABILITIES</span><span>${pFmt(totalLiabilities)||"$0"}</span></div>
 <div class="net"><span>WORKING CAPITAL</span><span>${pFmt(workingCapital)||"$0"}</span></div>
 <div class="net"><span>NET WORTH</span><span>${pFmt(netWorth)||"$0"}</span></div>
@@ -12931,7 +12940,7 @@ ${(d.reDebt||[]).filter(r=>r.lienHolder||r.principal).map(r=>{const prinCur=Math
     <th class="r" style="width:20%">Value</th>
   </tr></thead>
   <tbody>
-    ${(d.vehicles.length ? d.vehicles : [{year:"",make:"",vin:"",condition:"",value:""}]).map(r=>`<tr><td>${r.year||""}</td><td>${r.make||""}</td><td style="font-size:6.5pt">${r.vin||""}</td><td>${r.condition||""}</td><td class="r">${pFmt(r.value)}</td></tr>`).join("")}
+    ${(d.vehicles.length ? d.vehicles : [{year:"",make:"",vin:"",condition:"",value:""}]).map(r=>`<tr><td>${r.year||""}</td><td>${r.make||""}${note(n(r.mileage)&&Number(n(r.mileage)).toLocaleString("en-US")+" mi", r.fuel)}</td><td style="font-size:6.5pt">${r.vin||""}</td><td>${r.condition||""}</td><td class="r">${pFmt(r.value)}${n(r.depreciation)>0?`<div style="font-size:6.5pt;color:#555;font-weight:400">less ${n(r.depreciation)}% = ${pFmt(depVal(r))}</div>`:""}</td></tr>`).join("")}
   </tbody>
 </table>
 <div class="sched-foot"><div class="sched-total">TOTAL TITLED VEHICLES: ${pFmt(vehiclesVal)||"$0"}</div></div>
@@ -12966,7 +12975,7 @@ ${(d.reDebt||[]).filter(r=>r.lienHolder||r.principal).map(r=>{const prinCur=Math
       } else if (chk && chk.status === 'error') {
         compCell = `<span style="color:#6b7280">not checked</span>`;
       }
-      return `<tr><td>${r.year||""}</td><td>${r.make||""}</td><td>${r.size||""}</td><td style="font-size:6.5pt">${r.serial||""}</td><td>${r.condition||""}</td><td class="r">${pFmt(r.value)}</td><td class="r" style="font-size:7pt">${compCell}</td></tr>`;
+      return `<tr><td>${r.year||""}</td><td>${r.make||""}</td><td>${r.size||""}</td><td style="font-size:6.5pt">${r.serial||""}</td><td>${r.condition||""}</td><td class="r">${pFmt(r.value)}${n(r.depreciation)>0?`<div style="font-size:6.5pt;color:#555;font-weight:400">less ${n(r.depreciation)}% = ${pFmt(depVal(r))}</div>`:""}</td><td class="r" style="font-size:7pt">${compCell}</td></tr>`;
     }).join("")}
   </tbody>
 </table>
@@ -16651,6 +16660,7 @@ ${anyDepr ? '<div class="foot">Net = stated Value × (1 − lender Depreciation 
                 {farmProdTotal > 0 && <div className="ss-row"><span>Farm Products</span><span>{fmt(farmProdTotal)}</span></div>}
                 {cropInv > 0 && <div className="ss-row"><span>Crop Investment</span><span>{fmt(cropInv)}</span></div>}
                 {suppliesTotal > 0 && <div className="ss-row"><span>Supplies</span><span>{fmt(suppliesTotal)}</span></div>}
+                {otherCurTotal !== 0 && <div className="ss-row"><span>Other Current Assets</span><span>{fmt(otherCurTotal)}</span></div>}
                 <div className="ss-subtotal"><span>Total Current Assets</span><span>{fmt(totalCurrentAssets)}</span></div>
               </div>
               <div className="summary-section">
@@ -16659,6 +16669,8 @@ ${anyDepr ? '<div class="foot">Net = stated Value × (1 − lender Depreciation 
                 {reTotal > 0 && <div className="ss-row"><span>Real Estate</span><span>{fmt(reTotal)}</span></div>}
                 {vehiclesVal > 0 && <div className="ss-row"><span>Titled Vehicles</span><span>{fmt(vehiclesVal)}</span></div>}
                 {machVal > 0 && <div className="ss-row"><span>Machinery and Equipment</span><span>{fmt(machVal)}</span></div>}
+                {reConTotal !== 0 && <div className="ss-row"><span>Contracts for Deed Receivable</span><span>{fmt(reConTotal)}</span></div>}
+                {otherAssetsTotal !== 0 && <div className="ss-row"><span>Other Assets</span><span>{fmt(otherAssetsTotal)}</span></div>}
                 {normalizeLinked(data.linkedEntities).map((entry) => {
                   const nw = linkedEntityNWMap[entry.name];
                   if (nw == null) return null;
