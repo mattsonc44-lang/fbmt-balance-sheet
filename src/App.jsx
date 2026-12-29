@@ -2099,7 +2099,7 @@ function RunningTotal({ assets, liabilities }) {
 function BudgetView({
   data, budgetCropTotal, budgetLivestockTotal, budgetMiscTotal,
   budgetTotalIncome, budgetOperatingExpenses, budgetOperatingExpensesBase,
-  budgetInterestRate, budgetInterestUsage, budgetInterestExpense, budgetPrepaidTotal,
+  budgetInterestRate, budgetInterestUsage, budgetInterestExpense, budgetPrepaidTotal, budgetInterestBase = 0,
   debtServiceTerms, debtServiceRE,
   debtServiceTermsPersonal, debtServiceTermsCorp,
   debtServiceREPersonal, debtServiceRECorp,
@@ -2467,6 +2467,15 @@ function BudgetView({
               Operating line interest
             </div>
             <div style={{display:'flex',alignItems:'center',gap:4}}>
+              <span style={{fontSize:11,color:'#78350f',fontWeight:600,textTransform:'uppercase',letterSpacing:.4}}>Loan Amt</span>
+              <span style={{fontSize:12,color:'#78350f',fontWeight:600}}>$</span>
+              <input type="text" inputMode="decimal" value={data.budgetLoanAmount ?? ''}
+                placeholder={Math.round(budgetOperatingExpensesBase + budgetTotalDebtService).toLocaleString('en-US')}
+                title="Leave blank to use operating expenses + debt service"
+                onChange={e => set && set('budgetLoanAmount', e.target.value.replace(/[^0-9.]/g,''))}
+                style={{width:96,border:'1.5px solid #d97706',borderRadius:5,padding:'4px 6px',fontSize:13,textAlign:'right',fontFamily:'inherit'}} />
+            </div>
+            <div style={{display:'flex',alignItems:'center',gap:4}}>
               <span style={{fontSize:11,color:'#78350f',fontWeight:600,textTransform:'uppercase',letterSpacing:.4}}>Rate</span>
               <input type="text" value={data.budgetInterestRate ?? '7'}
                 onChange={e => set && set('budgetInterestRate', e.target.value.replace(/[^0-9.]/g,''))}
@@ -2485,7 +2494,9 @@ function BudgetView({
             </div>
           </div>
           <div style={{fontSize:11,color:'#92400e',padding:'2px 10px 0',fontStyle:'italic'}}>
-            ({fmt(budgetOperatingExpensesBase)} op + {fmt(budgetTotalDebtService)} debt svc) × {budgetInterestUsage}% usage × {budgetInterestRate}% rate
+            {numVal(data.budgetLoanAmount) > 0
+              ? <>{fmt(budgetInterestBase)} loan amount</>
+              : <>({fmt(budgetOperatingExpensesBase)} op + {fmt(budgetTotalDebtService)} debt svc)</>} × {budgetInterestUsage}% usage × {budgetInterestRate}% rate
           </div>
           <div className="budget-subtotal">
             <span>Total Interest</span>
@@ -10926,7 +10937,14 @@ If no budget page exists, return {"budgetCrops":[],"budgetLivestock":[],"budgetM
   // Interest base = operating expenses + total debt service. Models the
   // client borrowing on the full year's cash outlay (op cash needs plus
   // the term-debt payments) rather than just operating expenses.
-  const budgetInterestExpense = (budgetOperatingExpensesBase + budgetTotalDebtService)
+  // Optional loan amount on the operating line. When entered it replaces
+  // the (operating + debt service) base, since the approved line can differ
+  // from the year's expenses. Blank keeps the old base.
+  const budgetLoanAmount = n(data.budgetLoanAmount);
+  const budgetInterestBase = budgetLoanAmount > 0
+    ? budgetLoanAmount
+    : (budgetOperatingExpensesBase + budgetTotalDebtService);
+  const budgetInterestExpense = budgetInterestBase
                                 * (budgetInterestUsage / 100)
                                 * (budgetInterestRate / 100);
   const budgetTotalExpenses = budgetOperatingExpenses + budgetInterestExpense + budgetTotalDebtService;
@@ -13456,7 +13474,7 @@ ${extraPages}
       const bDebtSvc = [...termPersonal,...rePersonal,...termCorp,...reCorp,...(d.budgetProposedDebt||[]).filter(r=>r.description&&nn(r.annualPmt)>0)]
                       .reduce((s,r)=>s+nn(r.annualPmt),0);
       // Interest base = op expenses + debt service (matches on-screen math).
-      const bInt   = (bOpBase + bDebtSvc) * (usage/100) * (rate/100);
+      const bInt   = (nn(d.budgetLoanAmount) > 0 ? nn(d.budgetLoanAmount) : (bOpBase + bDebtSvc)) * (usage/100) * (rate/100);
       const bOp    = bOpBase + bInt;
       const corpPdTotal = corpPersonalDebtRows.reduce((s,r)=>s+nn(r.annualPmt),0);
       const bExp   = bOp + bDebtSvc + corpPdTotal;
@@ -13619,7 +13637,7 @@ ${extraPages}
         +(prepaidTotal>0?"<div style='font-size:7pt;color:#15803d;font-style:italic;padding:2pt 0'>Pre-paid excluded: $"+Math.round(prepaidTotal).toLocaleString()+"</div>":"")
         :"")
       +(budgetInterestExpense > 0
-        ? "<div class='sec'>Projected Interest</div><table><tr><td>Op "+Math.round(budgetOperatingExpensesBase).toLocaleString()+" &times; "+budgetInterestUsage+"% usage &times; "+budgetInterestRate+"% rate</td><td class='r'>$"+Math.round(budgetInterestExpense).toLocaleString()+"</td></tr></table>"
+        ? "<div class='sec'>Projected Interest</div><table><tr><td>"+(numVal(data.budgetLoanAmount)>0?"Loan amount $"+Math.round(budgetInterestBase).toLocaleString():"(Op $"+Math.round(budgetOperatingExpensesBase).toLocaleString()+" + debt svc $"+Math.round(budgetTotalDebtService).toLocaleString()+")")+" &times; "+budgetInterestUsage+"% usage &times; "+budgetInterestRate+"% rate</td><td class='r'>$"+Math.round(budgetInterestExpense).toLocaleString()+"</td></tr></table>"
           +"<div class='subtot'><span>Operating + Interest</span><span>$"+Math.round(budgetOperatingExpenses).toLocaleString()+"</span></div>"
         : "")
       +(debtPersonalRows?"<div class='sec'>Term Debt</div><table>"+debtPersonalRows+"</table>":"")
@@ -19476,6 +19494,7 @@ ${anyDepr ? '<div class="foot">Net = stated Value × (1 − lender Depreciation 
               budgetOperatingExpensesBase={budgetOperatingExpensesBase}
               budgetInterestRate={budgetInterestRate}
               budgetInterestUsage={budgetInterestUsage}
+              budgetInterestBase={budgetInterestBase}
               budgetInterestExpense={budgetInterestExpense}
               budgetPrepaidTotal={budgetPrepaidTotal}
               debtServiceTerms={debtServiceTerms}
