@@ -2470,7 +2470,7 @@ function BudgetView({
               <span style={{fontSize:11,color:'#78350f',fontWeight:600,textTransform:'uppercase',letterSpacing:.4}}>Loan Amt</span>
               <span style={{fontSize:12,color:'#78350f',fontWeight:600}}>$</span>
               <input type="text" inputMode="decimal" value={data.budgetLoanAmount ?? ''}
-                placeholder={Math.round(budgetOperatingExpensesBase + budgetTotalDebtService).toLocaleString('en-US')}
+                placeholder={Math.round(budgetOperatingExpensesBase + budgetPersonalDebtTotal).toLocaleString('en-US')}
                 title="Leave blank to use operating expenses + debt service"
                 onChange={e => set && set('budgetLoanAmount', e.target.value.replace(/[^0-9.]/g,''))}
                 style={{width:96,border:'1.5px solid #d97706',borderRadius:5,padding:'4px 6px',fontSize:13,textAlign:'right',fontFamily:'inherit'}} />
@@ -2496,7 +2496,7 @@ function BudgetView({
           <div style={{fontSize:11,color:'#92400e',padding:'2px 10px 0',fontStyle:'italic'}}>
             {numVal(data.budgetLoanAmount) > 0
               ? <>{fmt(budgetInterestBase)} loan amount</>
-              : <>({fmt(budgetOperatingExpensesBase)} op + {fmt(budgetTotalDebtService)} debt svc)</>} × {budgetInterestUsage}% usage × {budgetInterestRate}% rate
+              : <>({fmt(budgetOperatingExpensesBase)} op + {fmt(budgetPersonalDebtTotal)} debt svc)</>} × {budgetInterestUsage}% usage × {budgetInterestRate}% rate
           </div>
           <div className="budget-subtotal">
             <span>Total Interest</span>
@@ -10931,9 +10931,12 @@ If no budget page exists, return {"budgetCrops":[],"budgetLivestock":[],"budgetM
   const budgetTermDebtTotal = debtServiceTermsPersonal.reduce((s,r)=>s+n(r.annualPmt),0);
   const budgetREDebtTotal = debtServiceREPersonal.reduce((s,r)=>s+n(r.annualPmt),0);
   const budgetProposedDebtTotal = (data.budgetProposedDebt||[]).reduce((s,r)=>s+n(r.annualPmt),0);
-  const budgetTotalDebtService = budgetTermDebtTotal + budgetREDebtTotal + budgetProposedDebtTotal;
+  // Corp-paid debt counts in Total Debt Service, Total Expenses and the
+  // margin (same as the printed budget). Interest is still figured on the
+  // borrower's own debt service only.
+  const budgetPersonalDebtTotal = budgetTermDebtTotal + budgetREDebtTotal + budgetProposedDebtTotal;
   const budgetCorpDebtTotal = [...debtServiceTermsCorp,...debtServiceRECorp].reduce((s,r)=>s+n(r.annualPmt),0);
-  const budgetPersonalDebtTotal = budgetTotalDebtService;
+  const budgetTotalDebtService = budgetPersonalDebtTotal + budgetCorpDebtTotal;
   // Interest base = operating expenses + total debt service. Models the
   // client borrowing on the full year's cash outlay (op cash needs plus
   // the term-debt payments) rather than just operating expenses.
@@ -10943,7 +10946,7 @@ If no budget page exists, return {"budgetCrops":[],"budgetLivestock":[],"budgetM
   const budgetLoanAmount = n(data.budgetLoanAmount);
   const budgetInterestBase = budgetLoanAmount > 0
     ? budgetLoanAmount
-    : (budgetOperatingExpensesBase + budgetTotalDebtService);
+    : (budgetOperatingExpensesBase + budgetPersonalDebtTotal);
   const budgetInterestExpense = budgetInterestBase
                                 * (budgetInterestUsage / 100)
                                 * (budgetInterestRate / 100);
@@ -13437,8 +13440,8 @@ ${extraPages}
         "<tr style='"+(r.prepaid?'color:#15803d;':'')+"'><td>"+(r.description||'')+(r.prepaid?' <em>(pre-paid)</em>':'')+"</td><td class='r'"+(r.prepaid?" style='text-decoration:line-through;color:#15803d;'":'')+">$"+Math.round(nn(r.amount)).toLocaleString()+"</td></tr>"
       ).join('');
       const prepaidTotal2 = (d.budgetExpenses||[]).filter(r=>r.prepaid&&nn(r.amount)>0).reduce((s,r)=>s+nn(r.amount),0);
-      const propDebtRows2 = (d.budgetProposedDebt||[]).filter(r=>r.description&&nn(r.annualPmt)>0).map(r =>
-        "<tr><td>"+r.description+" <em style='color:#6B0E1E'>(proposed)</em></td><td class='r'>$"+Math.round(nn(r.annualPmt)).toLocaleString()+"</td></tr>"
+      const propDebtRows2 = (d.budgetProposedDebt||[]).filter(r=>nn(r.annualPmt)>0).map(r =>
+        "<tr><td>"+(r.description||'New loan')+" <em style='color:#6B0E1E'>(proposed)</em></td><td class='r'>$"+Math.round(nn(r.annualPmt)).toLocaleString()+"</td></tr>"
       ).join('');
       // Per-sheet debt split: term + RE, filter out corp-paid vs. corp-paid.
       const nonCorp = r => !(r.corpPaidBy || r.corpPaid);
@@ -13469,12 +13472,19 @@ ${extraPages}
       const bInc   = bCrop + bLS + bMisc;
       const bIncInsured = bInsTot + bLS + bMisc;
       const bOpBase = (d.budgetExpenses||[]).filter(r=>!r.prepaid).reduce((s,r)=>s+nn(r.amount),0);
-      const rate   = (d.budgetInterestRate === '' || d.budgetInterestRate == null) ? 0 : nn(d.budgetInterestRate);
-      const usage  = (d.budgetInterestUsage === '' || d.budgetInterestUsage == null) ? 0 : nn(d.budgetInterestUsage);
-      const bDebtSvc = [...termPersonal,...rePersonal,...termCorp,...reCorp,...(d.budgetProposedDebt||[]).filter(r=>r.description&&nn(r.annualPmt)>0)]
+      // Blank rate/usage = 7% / 50%, the same defaults the budget screen
+      // shows and uses (blank used to print as 0%, dropping the interest).
+      const rate   = (d.budgetInterestRate === '' || d.budgetInterestRate == null) ? 7 : nn(d.budgetInterestRate);
+      const usage  = (d.budgetInterestUsage === '' || d.budgetInterestUsage == null) ? 50 : nn(d.budgetInterestUsage);
+      const bDebtSvc = [...termPersonal,...rePersonal,...termCorp,...reCorp,...(d.budgetProposedDebt||[]).filter(r=>nn(r.annualPmt)>0)]
                       .reduce((s,r)=>s+nn(r.annualPmt),0);
-      // Interest base = op expenses + debt service (matches on-screen math).
-      const bInt   = (nn(d.budgetLoanAmount) > 0 ? nn(d.budgetLoanAmount) : (bOpBase + bDebtSvc)) * (usage/100) * (rate/100);
+      // Interest base = loan amount if entered, else op expenses + this
+      // borrower's own debt service (personal + proposed; corp-paid rows
+      // excluded), the same as the budget screen.
+      const bDebtSvcOwn = [...termPersonal,...rePersonal,...(d.budgetProposedDebt||[])].reduce((s,r)=>s+nn(r.annualPmt),0);
+      const bLoanAmt = nn(d.budgetLoanAmount);
+      const bIntBase = bLoanAmt > 0 ? bLoanAmt : (bOpBase + bDebtSvcOwn);
+      const bInt   = bIntBase * (usage/100) * (rate/100);
       const bOp    = bOpBase + bInt;
       const corpPdTotal = corpPersonalDebtRows.reduce((s,r)=>s+nn(r.annualPmt),0);
       const bExp   = bOp + bDebtSvc + corpPdTotal;
@@ -13524,7 +13534,7 @@ ${extraPages}
           +(prepaidTotal2>0?"<div style='font-size:7pt;color:#15803d;font-style:italic;padding:2pt 0'>Pre-paid excluded: $"+Math.round(prepaidTotal2).toLocaleString()+"</div>":'')
           :'')
         +(bInt > 0
-          ? "<div class='sec'>Projected Interest</div><table><tr><td>(Op "+Math.round(bOpBase).toLocaleString()+" + Debt Svc "+Math.round(bDebtSvc).toLocaleString()+") &times; "+usage+"% usage &times; "+rate+"% rate</td><td class='r'>$"+Math.round(bInt).toLocaleString()+"</td></tr></table>"
+          ? "<div class='sec'>Projected Interest</div><table><tr><td>"+(bLoanAmt>0?"Loan amount $"+Math.round(bLoanAmt).toLocaleString():"(Op $"+Math.round(bOpBase).toLocaleString()+" + Debt Svc $"+Math.round(bDebtSvcOwn).toLocaleString()+")")+" &times; "+usage+"% usage &times; "+rate+"% rate</td><td class='r'>$"+Math.round(bInt).toLocaleString()+"</td></tr></table>"
             +"<div class='subtot'><span>Operating + Interest</span><span>$"+Math.round(bOp).toLocaleString()+"</span></div>"
           : '')
         +(debtPersonalRows2?"<div class='sec'>Term Debt</div><table>"+debtPersonalRows2+"</table>":'')
