@@ -13469,12 +13469,19 @@ ${extraPages}
       const bInc   = bCrop + bLS + bMisc;
       const bIncInsured = bInsTot + bLS + bMisc;
       const bOpBase = (d.budgetExpenses||[]).filter(r=>!r.prepaid).reduce((s,r)=>s+nn(r.amount),0);
-      const rate   = (d.budgetInterestRate === '' || d.budgetInterestRate == null) ? 0 : nn(d.budgetInterestRate);
-      const usage  = (d.budgetInterestUsage === '' || d.budgetInterestUsage == null) ? 0 : nn(d.budgetInterestUsage);
+      // Blank rate/usage = 7% / 50%, the same defaults the budget screen
+      // shows and uses (blank used to print as 0%, dropping the interest).
+      const rate   = (d.budgetInterestRate === '' || d.budgetInterestRate == null) ? 7 : nn(d.budgetInterestRate);
+      const usage  = (d.budgetInterestUsage === '' || d.budgetInterestUsage == null) ? 50 : nn(d.budgetInterestUsage);
       const bDebtSvc = [...termPersonal,...rePersonal,...termCorp,...reCorp,...(d.budgetProposedDebt||[]).filter(r=>r.description&&nn(r.annualPmt)>0)]
                       .reduce((s,r)=>s+nn(r.annualPmt),0);
-      // Interest base = op expenses + debt service (matches on-screen math).
-      const bInt   = (nn(d.budgetLoanAmount) > 0 ? nn(d.budgetLoanAmount) : (bOpBase + bDebtSvc)) * (usage/100) * (rate/100);
+      // Interest base = loan amount if entered, else op expenses + this
+      // borrower's own debt service (personal + proposed; corp-paid rows
+      // excluded), the same as the budget screen.
+      const bDebtSvcOwn = [...termPersonal,...rePersonal,...(d.budgetProposedDebt||[])].reduce((s,r)=>s+nn(r.annualPmt),0);
+      const bLoanAmt = nn(d.budgetLoanAmount);
+      const bIntBase = bLoanAmt > 0 ? bLoanAmt : (bOpBase + bDebtSvcOwn);
+      const bInt   = bIntBase * (usage/100) * (rate/100);
       const bOp    = bOpBase + bInt;
       const corpPdTotal = corpPersonalDebtRows.reduce((s,r)=>s+nn(r.annualPmt),0);
       const bExp   = bOp + bDebtSvc + corpPdTotal;
@@ -13524,7 +13531,7 @@ ${extraPages}
           +(prepaidTotal2>0?"<div style='font-size:7pt;color:#15803d;font-style:italic;padding:2pt 0'>Pre-paid excluded: $"+Math.round(prepaidTotal2).toLocaleString()+"</div>":'')
           :'')
         +(bInt > 0
-          ? "<div class='sec'>Projected Interest</div><table><tr><td>(Op "+Math.round(bOpBase).toLocaleString()+" + Debt Svc "+Math.round(bDebtSvc).toLocaleString()+") &times; "+usage+"% usage &times; "+rate+"% rate</td><td class='r'>$"+Math.round(bInt).toLocaleString()+"</td></tr></table>"
+          ? "<div class='sec'>Projected Interest</div><table><tr><td>"+(bLoanAmt>0?"Loan amount $"+Math.round(bLoanAmt).toLocaleString():"(Op $"+Math.round(bOpBase).toLocaleString()+" + Debt Svc $"+Math.round(bDebtSvcOwn).toLocaleString()+")")+" &times; "+usage+"% usage &times; "+rate+"% rate</td><td class='r'>$"+Math.round(bInt).toLocaleString()+"</td></tr></table>"
             +"<div class='subtot'><span>Operating + Interest</span><span>$"+Math.round(bOp).toLocaleString()+"</span></div>"
           : '')
         +(debtPersonalRows2?"<div class='sec'>Term Debt</div><table>"+debtPersonalRows2+"</table>":'')
